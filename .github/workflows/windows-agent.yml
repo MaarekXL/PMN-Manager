@@ -41,10 +41,15 @@ jobs:
           $process = Start-Process $setup -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
           if ($process.ExitCode -ne 0) { exit $process.ExitCode }
           "PMN_ISCC=$(Join-Path $inno 'ISCC.exe')" >> $env:GITHUB_ENV
+          $webuiTools = Join-Path $env:RUNNER_TEMP 'webui-tools'
+          .\agent\install-webui-build-tools.ps1 -ToolDirectory $webuiTools
+          "PMN_WEBUI=$(Join-Path $webuiTools 'webui-win32-x64.exe')" >> $env:GITHUB_ENV
       - name: Build installer
         shell: pwsh
         run: |
-          .\agent\build-windows-installer.ps1 -ISCC $env:PMN_ISCC -OutputDirectory dist -BuildDirectory "$env:RUNNER_TEMP/pmn-build"
+          .\agent\build-windows-installer.ps1 -ISCC $env:PMN_ISCC -WebUICli $env:PMN_WEBUI -OutputDirectory dist -BuildDirectory "$env:RUNNER_TEMP/pmn-build"
+          python agent/installer/test_webui.py "$env:RUNNER_TEMP/pmn-build/payload/webui"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Smoke-test installation, upgrade and removal
         shell: pwsh
         run: |

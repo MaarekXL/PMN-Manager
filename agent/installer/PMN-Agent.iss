@@ -1,5 +1,5 @@
 #ifndef AgentVersion
-  #define AgentVersion "1.1.0"
+  #define AgentVersion "1.2.0"
 #endif
 
 [Setup]
@@ -42,6 +42,8 @@ Name: "autostart"; Description: "Start PMN Manager when I sign in to Windows"
 Source: "{#PayloadDir}\PMN-Agent.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\PMN-Agent-Background.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\README-Windows.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\webui\*"; DestDir: "{app}\webui"; Flags: ignoreversion; Excludes: ".settings.html,.settings.tmp"
+Source: "{#PayloadDir}\ui-host\*"; DestDir: "{app}\ui-host"; Flags: ignoreversion recursesubdirs; Excludes: "*.xml"
 Source: "{#PayloadDir}\sensors\*"; DestDir: "{app}\sensors"; Flags: ignoreversion recursesubdirs
 Source: "{#PayloadDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs
 
@@ -72,6 +74,9 @@ Type: files; Name: "{app}\settings.json"
 Type: files; Name: "{app}\settings.tmp"
 Type: files; Name: "{app}\agent.log"
 Type: files; Name: "{app}\agent.log.1"
+Type: files; Name: "{app}\webui\.settings.html"
+Type: files; Name: "{app}\webui\.settings.tmp"
+Type: filesandordirs; Name: "{app}\webview-profile"
 
 [Code]
 const
