@@ -1,0 +1,61 @@
+name: Windows agent installer
+
+on:
+  push:
+    branches: [main]
+    paths: ['agent/**', '.github/workflows/windows-agent.yml']
+  pull_request:
+    paths: ['agent/**', '.github/workflows/windows-agent.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.14'
+          architecture: x64
+      - uses: actions/setup-dotnet@baa11fbfe1d6520db94683bd5c7a3818018e4309 # v5.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Install build dependencies
+        shell: pwsh
+        run: |
+          python -m pip install psutil==7.2.2 pyinstaller==6.22.3 Pillow==12.2.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setup = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+          $inno = Join-Path $env:RUNNER_TEMP 'inno'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $setup
+          if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne 'A549929319F9120716677C685535CA4671E4B937B5FDC87E2585F32D8EB30E8C') {
+            throw 'Unexpected Inno Setup checksum.'
+          }
+          $arguments = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /PORTABLE=1 /DIR=""$inno"""
+          $process = Start-Process $setup -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+          if ($process.ExitCode -ne 0) { exit $process.ExitCode }
+          "PMN_ISCC=$(Join-Path $inno 'ISCC.exe')" >> $env:GITHUB_ENV
+      - name: Build installer
+        shell: pwsh
+        run: |
+          .\agent\build-windows-installer.ps1 -ISCC $env:PMN_ISCC -OutputDirectory dist -BuildDirectory "$env:RUNNER_TEMP/pmn-build"
+      - name: Smoke-test installation, upgrade and removal
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem dist -Filter 'PMN-Manager-Agent-Setup-*-x64.exe'
+          New-Item "$env:RUNNER_TEMP/pmn-smoke" -ItemType Directory -Force | Out-Null
+          python agent/installer/smoke_test.py $installer.FullName "$env:RUNNER_TEMP/pmn-smoke"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $digest = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$digest  $($installer.Name)" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: PMN-Windows-Installer-x64
+          path: 'dist/*'
+          if-no-files-found: error

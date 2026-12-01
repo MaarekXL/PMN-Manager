@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Send Debian PC metrics to PMN-Manager over the local network."""
+"""Send PC metrics to PMN-Manager over the local network."""
 
 import argparse
+from contextlib import nullcontext
 import csv
 import json
 import math
@@ -266,6 +267,40 @@ class Collector:
         }
 
 
+def send_samples(args, collect, stop_requested=None):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+        next_error_log = 0
+        next_sample = time.monotonic() + args.interval
+        while True:
+            delay = max(0, next_sample - time.monotonic())
+            if stop_requested:
+                if stop_requested(delay):
+                    return
+            else:
+                time.sleep(delay)
+            send_error = None
+            for sample in collect():
+                payload = json.dumps(sample, ensure_ascii=True, separators=(',', ':'), allow_nan=False)
+                if args.sample:
+                    print(payload)
+                    continue
+                try:
+                    sender.sendto(payload.encode('ascii'), (args.display, args.port))
+                except OSError as error:
+                    send_error = error
+            if args.sample:
+                return
+            now = time.monotonic()
+            if send_error is None:
+                next_error_log = 0
+            elif now >= next_error_log:
+                print(f'Could not send telemetry to {args.display}: {send_error}', file=sys.stderr)
+                next_error_log = now + 60
+            next_sample += args.interval
+            if next_sample <= now:
+                next_sample = now + args.interval
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('display', nargs='?', help='Display IP address or .local hostname')
@@ -275,9 +310,25 @@ def main():
     parser.add_argument('--storage', default='all', help='Mounted storage to report: all local disk filesystems, or one mount point')
     parser.add_argument('--interface', help='Network interface, defaults to the main IPv4 route')
     parser.add_argument('--interval', type=float, default=1.0, help='Seconds between updates')
-    parser.add_argument('--intel-gpu-top', default=shutil.which('intel_gpu_top'), help='Optional path to intel_gpu_top')
-    parser.add_argument('--sample', action='store_true', help='Print one sample locally')
+    parser.add_argument('--sample', action='store_true', help='Print one update locally')
+    if sys.platform == 'win32':
+        from windows_install import InstalledRun, load_config, stop_installed
+        from windows_stats import WindowsCollector, add_arguments
+        add_arguments(parser)
+        parser.add_argument('--installed', action='store_true', help='Use agent.ini from the installed application')
+        parser.add_argument('--stop-installed', action='store_true', help='Stop the installed background agent')
+    else:
+        parser.add_argument('--intel-gpu-top', default=shutil.which('intel_gpu_top'), help='Optional path to intel_gpu_top')
     args = parser.parse_args()
+    if getattr(args, 'list_gpus', False):
+        WindowsCollector.print_gpus()
+        return
+    if getattr(args, 'stop_installed', False):
+        if not stop_installed():
+            parser.exit(1, 'The installed PMN agent did not stop in time.\n')
+        return
+    if getattr(args, 'installed', False):
+        load_config(args, parser)
     if (not args.display and not args.sample) or not 1 <= args.port <= 65535:
         parser.error('A display address and a valid port are required in streaming mode.')
     if not math.isfinite(args.interval) or not 0.25 <= args.interval <= 5:
@@ -286,31 +337,21 @@ def main():
     if not args.name:
         parser.error('A PC name is required.')
 
+    if sys.platform == 'win32':
+        with InstalledRun() if args.installed and not args.sample else nullcontext() as installed:
+            if installed and installed.already_running:
+                return
+            with WindowsCollector(args, parser) as collector:
+                if installed:
+                    print(f'PMN Agent started, destination {args.display}:{args.port}', file=sys.stderr)
+                send_samples(args, collector.sample, installed.wait if installed else None)
+        return
+
     card, driver, gpu_name = intel_gpu()
     tool = args.intel_gpu_top if driver == 'i915' else None
-    with IntelActivity(tool, card, args.interval) as activity, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+    with IntelActivity(tool, card, args.interval) as activity:
         collector = Collector(args, card, gpu_name, activity)
-        next_error_log = 0
-        next_sample = time.monotonic() + args.interval
-        while True:
-            time.sleep(max(0, next_sample - time.monotonic()))
-            payload = json.dumps(collector.sample(), ensure_ascii=True, separators=(',', ':'), allow_nan=False)
-            if args.sample:
-                print(payload)
-                return
-            try:
-                sender.sendto(payload.encode('ascii'), (args.display, args.port))
-            except OSError as error:
-                now = time.monotonic()
-                if now >= next_error_log:
-                    print(f'Could not send telemetry to {args.display}: {error}', file=sys.stderr)
-                    next_error_log = now + 60
-            else:
-                next_error_log = 0
-            now = time.monotonic()
-            next_sample += args.interval
-            if next_sample <= now:
-                next_sample = now + args.interval
+        send_samples(args, lambda: (collector.sample(),))
 
 
 def stop(*_):
@@ -318,8 +359,20 @@ def stop(*_):
 
 
 if __name__ == '__main__':
+    background_logger = None
+    if sys.platform == 'win32' and sys.stderr is None:
+        from windows_install import background_log
+        background_logger, sys.stderr = background_log()
+        sys.stdout = sys.stderr
     signal.signal(signal.SIGTERM, stop)
+    if sys.platform == 'win32':
+        signal.signal(signal.SIGBREAK, stop)
     try:
         main()
     except KeyboardInterrupt:
         pass
+    except Exception:
+        if background_logger is None:
+            raise
+        background_logger.exception('PMN Agent failed')
+        sys.exit(1)

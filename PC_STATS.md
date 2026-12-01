@@ -80,8 +80,10 @@ The system service starts before login and restarts after failures. It runs with
 
 The dashboard's `STORAGE` panel adds used space and usable capacity across mounted local disk filesystems by default. It counts each filesystem once and skips swap, unmounted partitions, RAM disks, loop images, and network filesystems. To monitor only `/home`, `/var`, or another mount point, set `PC_STATS_STORAGE` in `/etc/pc-stats-agent.conf` and run `sudo systemctl restart pc-stats-agent.service`.
 
+## Run the Windows agent
+
+Download the [Windows 11 x64 installer](https://github.com/MaarekXL/PMN-Manager/releases/tag/windows-agent-v1.0.0) and enter your display's address in Setup. The installer supports unattended installation and optional startup at Windows sign-in. The agent uses the same UDP protocol and supports NVIDIA, Intel and AMD adapters. See the [Windows build and setup guide](agent/README-Windows.md).
+
 ## UDP format
 
 The agent sends one compact JSON object per datagram to the display on UDP port `42100`. The minimum envelope is `{"v":1,"id":0,"name":"debian13"}`. Metrics can be omitted or set to `null` when unavailable. The agent's `--sample` output shows the complete schema and the values available on that PC. Temperatures use Celsius, power uses watts, frequencies use MHz, capacities use GiB, and network rates use MB/s. The firmware accepts datagrams below 1024 bytes.
-
-A future Windows service can collect metrics with Windows-specific APIs and send the same version 1 protocol to this firmware.

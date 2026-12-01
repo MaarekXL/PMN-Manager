@@ -5,3 +5,5 @@
 /dependencies.lock
 /sdkconfig.pc_stats
 __pycache__/
+/agent/windows-sensors/bin/
+/agent/windows-sensors/obj/
