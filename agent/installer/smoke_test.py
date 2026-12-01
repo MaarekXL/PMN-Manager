@@ -54,9 +54,12 @@ def main(setup, work):
     silent = ('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
     destination = f'/DIR={app}'
     try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
+        with (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver,
+              socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as upgraded_receiver):
             receiver.bind(('127.0.0.1', 0))
             receiver.settimeout(12)
+            upgraded_receiver.bind(('127.0.0.1', 0))
+            upgraded_receiver.settimeout(15)
             port = receiver.getsockname()[1]
             run(setup, *silent, destination, '/TASKS=autostart', '/DISPLAY=127.0.0.1',
                 f'/UDPPORT={port}', '/PCID=6', '/PCNAME=PMN Test é', f'/LOG={root / "install.log"}')
@@ -70,20 +73,25 @@ def main(setup, work):
             assert sample(agent)['id'] == 6
             settings = read_settings(app)
             assert settings['name'] == 'PMN Test é' and settings['slots'][0]['pc_id'] == 6, settings
-            run(setup, *silent, destination, '/TASKS=autostart', f'/LOG={root / "upgrade.log"}')
+            # Use a fresh UDP receiver to prove that the restarted process,
+            # rather than a datagram buffered before upgrade, is sending.
+            upgraded_port = upgraded_receiver.getsockname()[1]
+            run(setup, *silent, destination, '/TASKS=autostart', f'/UDPPORT={upgraded_port}',
+                f'/LOG={root / "upgrade.log"}')
+            receive_packets(upgraded_receiver)
+            settings['port'] = upgraded_port
             assert read_settings(app) == settings
-            receive_packets(receiver)
 
             run(agent, '--stop-installed')
-            receiver.settimeout(0.1)
+            upgraded_receiver.settimeout(0.1)
             try:
                 while True:
-                    receiver.recvfrom(1024)
+                    upgraded_receiver.recvfrom(1024)
             except TimeoutError:
                 pass
-            receiver.settimeout(1.5)
+            upgraded_receiver.settimeout(1.5)
             try:
-                receiver.recvfrom(1024)
+                upgraded_receiver.recvfrom(1024)
             except TimeoutError:
                 pass
             else:
@@ -92,6 +100,11 @@ def main(setup, work):
             run(setup, *silent, destination, '/TASKS=!autostart', f'/LOG={root / "disable-startup.log"}')
             assert registry_value(STARTUP_KEY, STARTUP_VALUE) is None
             assert read_settings(app) == settings
+    except Exception:
+        log = app / 'agent.log'
+        if log.is_file():
+            print(log.read_text(encoding='utf-8', errors='replace'), file=sys.stderr)
+        raise
     finally:
         if uninstaller.is_file():
             run(uninstaller, *silent, f'/LOG={root / "uninstall.log"}')

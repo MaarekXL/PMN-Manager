@@ -10,6 +10,8 @@ import sys
 import time
 import winreg
 
+import psutil
+
 
 def install_dir():
     launcher = sys.executable if getattr(sys, 'frozen', False) else __file__
@@ -114,7 +116,14 @@ def stop_installed():
     api = EventApi()
     handle = api.open()
     if not handle:
-        return True
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and starting_installed_agent():
+            time.sleep(0.1)
+            handle = api.open()
+            if handle:
+                break
+        if not handle:
+            return not starting_installed_agent()
     try:
         if not api.kernel.SetEvent(handle):
             raise ct.WinError(ct.get_last_error())
@@ -127,6 +136,20 @@ def stop_installed():
             return True
         api.kernel.CloseHandle(handle)
         time.sleep(0.1)
+    return False
+
+
+def starting_installed_agent():
+    launcher = install_dir() / 'PMN-Agent-Background.exe'
+    for process in psutil.process_iter(['name']):
+        if (process.info['name'] or '').casefold() != launcher.name.casefold():
+            continue
+        try:
+            if (Path(process.exe()).resolve() == launcher and
+                    '--stop-installed' not in process.cmdline()[1:]):
+                return True
+        except (psutil.Error, OSError):
+            continue
     return False
 
 
