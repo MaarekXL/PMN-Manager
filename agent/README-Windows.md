@@ -1,8 +1,8 @@
 # PMN Manager Agent for Windows 11
 
-Run the [Windows installer](https://github.com/MaarekXL/PMN-Manager/releases/tag/windows-agent-v1.1.0) and open **PMN Manager**. Installation is per user and includes the required runtimes. The installer and application are in English. On an upgrade from 1.0.0, the agent imports the existing destination and GPU IDs.
+Run the [Windows installer](https://github.com/MaarekXL/PMN-Manager/releases/tag/windows-agent-v1.2.0) and open **PMN Manager**. Installation is per user. The English settings UI uses [Microsoft WebUI 3](https://microsoft.github.io/webui/) and the system [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). On an upgrade from 1.0.0, the agent imports the existing destination and GPU IDs. Version 1.1.0 settings carry over directly.
 
-Enter the display’s IPv4 address or host name, leave UDP port **42100** unless you changed it, then review the detected GPUs and click **Apply settings**. One enabled GPU occupies one PC ID. Reserve distinct IDs across all computers connected to the same display.
+Open **Settings** to enter the display’s IPv4 address or host name and UDP port (**42100** by default). Open **Overview** to review the detected GPUs and click **Apply settings**. One enabled GPU occupies one PC ID. Reserve distinct IDs across all computers connected to the same display.
 
 | PC | Detected GPU to enable | Suggested PC ID |
 |---|---|---:|
@@ -11,7 +11,7 @@ Enter the display’s IPv4 address or host name, leave UDP port **42100** unless
 | Techmaster | Intel Arc A750 | 2 |
 | Techmaster | AMD Radeon RX 7600 | 3 |
 
-Use **Change ID** to set an ID, swap two local assignments after reviewing the proposed change, or release an ID by leaving it blank. **Use next free ID** considers only IDs assigned on the current PC. Check the display’s **PCs** page before changing IDs shared with other computers. Temporarily unavailable GPUs keep their IDs. GPUs first detected after initial setup remain disabled until enabled. A single PC can use up to 16 IDs if they are available on the display.
+Use **PC ID** on a GPU card to set its ID or swap two local assignments after reviewing the proposed change. Select the dash to release an ID. Check the display’s **PCs** page before changing IDs shared with other computers. Temporarily unavailable GPUs keep their IDs. GPUs first detected after initial setup remain disabled until enabled. A single PC can use up to 16 IDs if they are available on the display.
 
 ## Notification area
 
@@ -34,7 +34,7 @@ The standalone command-line agent also accepts a target and GPU options directly
 ## Unattended installation
 
 ```powershell
-.\PMN-Manager-Agent-Setup-1.1.0-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DISPLAY=192.0.2.10 /PCID=2 /PCNAME=Techmaster /GPU=A750 '/GPU2=RX 7600' /GPUID2=3 /TASKS=autostart
+.\PMN-Manager-Agent-Setup-1.2.0-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DISPLAY=192.0.2.10 /PCID=2 /PCNAME=Techmaster /GPU=A750 '/GPU2=RX 7600' /GPUID2=3 /TASKS=autostart
 ```
 
 The address is an example. Use `/TASKS=!autostart` to turn off Windows sign-in startup. `/UDPPORT=42100` selects a custom port. An unattended install with startup enabled launches the agent in the notification area. When startup is disabled, open **PMN Manager** to apply the provisioned settings. Omitted connection options retain their existing values on upgrade.
@@ -46,5 +46,6 @@ Use Windows x64 Python, the .NET 10 SDK and Inno Setup 6.7.4.
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install psutil==7.2.2 pyinstaller==6.22.3 Pillow==12.2.0 pystray==0.19.5
-.\agent\build-windows-installer.ps1 -Python .\.venv\Scripts\python.exe -ISCC 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' -OutputDirectory .\dist -BuildDirectory .\build
+.\agent\install-webui-build-tools.ps1 -Python .\.venv\Scripts\python.exe -ToolDirectory .\build\webui-tools
+.\agent\build-windows-installer.ps1 -Python .\.venv\Scripts\python.exe -ISCC 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' -WebUICli .\build\webui-tools\webui-win32-x64.exe -OutputDirectory .\dist -BuildDirectory .\build
 ```

@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>PMN Manager</title>
+  <link rel="stylesheet" href="settings.css">
+  <script src="settings.js" defer></script>
+</head>
+<body data-page="{{page}}">
+  <aside class="sidebar">
+    <div class="brand">
+      <img src="p-mark.webp" alt="" width="42" height="44">
+      <div><strong>PMN Manager</strong><span>PARMETON NETWORK</span></div>
+    </div>
+    <nav aria-label="Agent pages">
+      <button type="button" class="nav-button" data-target="overview" aria-current="page"><i class="nav-icon overview-icon"></i>Overview</button>
+      <button type="button" class="nav-button" data-target="settings"><i class="nav-icon settings-icon"></i>Settings</button>
+      <button type="button" class="nav-button" data-target="diagnostics"><i class="nav-icon diagnostics-icon"></i>Diagnostics</button>
+    </nav>
+    <div class="machine"><span class="machine-icon"></span><div><span>This PC</span><strong id="machine">{{machine}}</strong></div></div>
+  </aside>
+  <main>
+    <header class="topbar">
+      <span class="top-label">Windows agent</span>
+      <div class="run-controls">
+        <span id="agent-status" class="status" data-tone="{{tone}}" role="status"><i></i><span>{{status}}</span></span>
+        <button id="run-toggle" type="button" class="button secondary">Pause</button>
+      </div>
+    </header>
+    <div class="content">
+      <section id="overview" class="page" aria-labelledby="overview-title">
+        <div class="page-heading"><h1 id="overview-title">Overview</h1><p>Display connection and graphics cards.</p></div>
+        <div class="connection panel">
+          <div class="connection-main">
+            <div class="connection-icon"></div>
+            <div><span class="kicker">Display destination</span><h2 id="destination">{{destination}}</h2></div>
+            <button type="button" class="button secondary" data-target="settings">Edit connection</button>
+          </div>
+          <div class="connection-facts">
+            <div><span>Last UDP send</span><strong id="last-send">{{lastSend}}</strong></div>
+            <div><span>Detected GPUs</span><strong id="gpu-count">{{detected}}</strong></div>
+            <div><span>Active PC IDs</span><strong id="active-ids">{{activeIds}}</strong></div>
+          </div>
+        </div>
+        <section class="hardware" aria-labelledby="hardware-title">
+          <div class="section-heading">
+            <div><h2 id="hardware-title">Graphics cards</h2><p>One PC ID for each enabled GPU.</p></div>
+            <button id="rescan" type="button" class="button secondary">Rescan hardware</button>
+          </div>
+          <div id="adapter-list" class="adapter-list" aria-live="polite">
+            <for each="gpu in cards">
+              <article class="adapter panel" data-key="{{gpu.key}}" data-vendor="{{gpu.vendor}}">
+                <div class="adapter-top"><span class="hardware-icon"></span><span class="availability">{{gpu.availability}}</span></div>
+                <h3>{{gpu.name}}</h3>
+                <div class="adapter-details"><span>{{gpu.vendorLabel}}</span><span>{{gpu.location}}</span></div>
+                <div class="adapter-controls"><span class="id-readout">PC ID <b>{{gpu.idLabel}}</b></span><span>{{gpu.sendLabel}}</span></div>
+              </article>
+            </for>
+          </div>
+          <p id="id-hint" class="inline-note">Use a different PC ID for every GPU and computer connected to this display.</p>
+        </section>
+      </section>
+      <section id="settings" class="page" aria-labelledby="settings-title" hidden>
+        <div class="page-heading"><h1 id="settings-title">Settings</h1><p>Choose where PMN Manager sends telemetry and what it collects.</p></div>
+        <form id="settings-form" class="settings-grid">
+          <section class="panel form-panel" aria-labelledby="connection-title">
+            <h2 id="connection-title">Display connection</h2>
+            <label class="field wide">Display address<input id="display" name="display" type="text" maxlength="253" placeholder="IPv4 address or host name" spellcheck="false"></label>
+            <label class="field">UDP port<input id="port" name="port" type="number" min="1" max="65535" required></label>
+            <label class="field"><span>PC name <small>Optional</small></span><input id="name" name="name" type="text" maxlength="48"></label>
+          </section>
+          <section class="panel form-panel" aria-labelledby="collection-title">
+            <h2 id="collection-title">Collection</h2>
+            <label class="field">Interval (seconds)<input id="interval" name="interval" type="number" min=".25" max="5" step="any" required></label>
+            <label class="field">Storage<input id="storage" name="storage" type="text" required></label>
+            <label class="field wide"><span>Network interface <small>Optional</small></span><input id="interface" name="interface" type="text" placeholder="Automatic routing"></label>
+            <label class="check wide"><input id="sensors" name="sensors" type="checkbox">Additional hardware sensors</label>
+            <label class="check wide"><input id="autostart" name="autostart" type="checkbox">Start at Windows sign-in</label>
+          </section>
+        </form>
+      </section>
+      <section id="diagnostics" class="page" aria-labelledby="diagnostics-title" hidden>
+        <div class="page-heading"><h1 id="diagnostics-title">Diagnostics</h1><p>Check what the agent is sending.</p></div>
+        <div class="panel diagnostic-panel">
+          <div class="section-heading"><h2>Telemetry details</h2><button id="copy-diagnostics" type="button" class="button secondary">Copy details</button></div>
+          <pre id="diagnostic-text"></pre>
+          <div class="diagnostic-actions"><button id="open-display" type="button" class="button secondary">Open display PCs page</button><button id="open-logs" type="button" class="button secondary">Open logs</button></div>
+        </div>
+      </section>
+    </div>
+    <footer class="actionbar">
+      <div><span id="save-message" role="status"></span></div>
+      <div><button id="discard" type="button" class="button secondary" disabled>Discard</button><button id="apply" type="button" class="button primary" disabled>Apply settings</button></div>
+    </footer>
+  </main>
+  <template id="adapter-template">
+    <article class="adapter panel">
+      <div class="adapter-top"><span class="hardware-icon"></span><span class="availability"></span></div>
+      <h3></h3>
+      <div class="adapter-details"><span></span><span></span></div>
+      <div class="adapter-controls">
+        <label class="pc-id">PC ID <select></select></label>
+        <label class="adapter-switch"><input type="checkbox" class="send-toggle">Send telemetry</label>
+      </div>
+    </article>
+  </template>
+  <dialog id="swap-dialog" aria-labelledby="swap-title">
+    <h2 id="swap-title">Swap PC IDs?</h2>
+    <p id="swap-description"></p>
+    <div class="dialog-actions"><button id="cancel-swap" class="button secondary" type="button">Cancel</button><button id="confirm-swap" class="button primary" type="button">Swap IDs</button></div>
+  </dialog>
+</body>
+</html>

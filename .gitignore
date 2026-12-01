@@ -7,3 +7,5 @@
 __pycache__/
 /agent/windows-sensors/bin/
 /agent/windows-sensors/obj/
+/agent/windows-webview/bin/
+/agent/windows-webview/obj/

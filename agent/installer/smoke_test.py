@@ -68,6 +68,8 @@ def main(setup, work):
             startup = registry_value(STARTUP_KEY, STARTUP_VALUE)
             assert startup and str(app) in startup and '--tray' in startup, startup
             assert (app / 'sensors' / 'PMN-Sensors.exe').is_file()
+            assert (app / 'ui-host' / 'PMN-WebView.exe').is_file()
+            assert (app / 'webui' / 'protocol.bin').is_file()
             assert (app / 'licenses' / 'LibreHardwareMonitor-LICENSE.txt').is_file()
             receive_packets(receiver)
             assert sample(agent)['id'] == 6
