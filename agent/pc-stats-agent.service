@@ -1,0 +1,21 @@
+[Unit]
+Description=PMN-Manager telemetry agent
+After=network.target
+RequiresMountsFor=/home
+
+[Service]
+Type=exec
+Environment=PC_STATS_ID=0 PC_STATS_PORT=42100 PC_STATS_STORAGE=all
+EnvironmentFile=/etc/pc-stats-agent.conf
+ExecStart=/usr/bin/python3 -u ${PC_STATS_AGENT_SCRIPT} ${PC_STATS_DISPLAY} --id=${PC_STATS_ID} --port=${PC_STATS_PORT} --storage=${PC_STATS_STORAGE}
+Restart=on-failure
+RestartSec=3s
+RestartPreventExitStatus=2
+DynamicUser=yes
+PrivateTmp=yes
+ProtectHome=read-only
+ProtectSystem=strict
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,7 @@
+.pio/
+.pio-core/
+.pio-cache/
+/managed_components/
+/dependencies.lock
+/sdkconfig.pc_stats
+__pycache__/

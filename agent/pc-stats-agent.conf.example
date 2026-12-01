@@ -1,0 +1,8 @@
+# The dynamically allocated service user needs read access to this script.
+PC_STATS_AGENT_SCRIPT=/usr/local/lib/pmn-manager/pc_stats_agent.py
+# Replace this example address with the IP shown on the display.
+PC_STATS_DISPLAY=192.0.2.10
+PC_STATS_ID=0
+PC_STATS_PORT=42100
+# Use all to combine mounted disk filesystems, or enter a mount point such as /home.
+PC_STATS_STORAGE=all

@@ -1,28 +1,23 @@
-# Keryx Display for Waveshare ESP32-S3-LCD-4.3
+# PMN-Manager
 
-Wi-Fi, display-only companion for Keryx Manager. This target is the original
-Waveshare 800x480 `ESP32-S3-LCD-4.3` without touch support.
+PMN-Manager displays PC hardware statistics over Wi-Fi on the non-touch Waveshare ESP32-S3-LCD-4.3 (800 × 480). It includes English display and administration interfaces and a lightweight Debian agent that can start with systemd.
 
-## First boot
+- View CPU, GPU, memory, storage, network and power status when the host exposes those measurements.
+- Use the web portal to configure Wi-Fi, select a reporting PC and change the administrator password.
+- Assign a unique ID to each PC. The display selects PC 0 by default and shows `OFFLINE` when its data stops arriving.
 
-1. The screen creates `KERYX-DISPLAY-XXXXXX` if it has no usable Wi-Fi profile.
-2. Connect a phone or PC to that network with password `keryxdisplay`.
-3. Open `http://192.168.4.1` and enter the home Wi-Fi details.
-4. The screen restarts and waits for Keryx Manager telemetry.
+## Build on Debian
 
-The screen does not start or stop mining. It receives display-only local UDP
-telemetry, so it keeps rendering even when a Windows Remote Desktop session is
-closed.
+Install Python 3 and its `venv` module, then run these commands from the repository root.
 
-## Build
-
-The project uses PlatformIO with the pioarduino ESP32 platform (Arduino 3.3.11),
-LVGL 9.5.0, and the Waveshare/Espressif display libraries included under `lib`.
-
-```powershell
-pio run
+```sh
+python3 -m venv .pio/venv
+.pio/venv/bin/pip install platformio==6.1.19
+.pio/venv/bin/pio run
 ```
 
-Do not upload until the exact board model and the generated binary have been
-verified. Keep the factory flash backup before any first upload.
+The application image is `.pio/build/pc_stats/firmware.bin`. ESP-IDF is rebuilt with 64-byte data-cache lines for the RGB bounce buffers.
 
+See the [setup guide](PC_STATS.md) for flashing, adding PCs and installing the Debian agent. The guide also documents the UDP telemetry format.
+
+The firmware is based on the Waveshare display code from the KControl project. The `waveshare_esp32_s3_lcd_4_3` build environment still builds the original Keryx display firmware. Windows telemetry collection is planned. [KControl](https://github.com/MaarekXL/KControl)

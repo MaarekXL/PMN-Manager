@@ -34,6 +34,7 @@ typedef struct {
 
 typedef struct {
     bool use_psram;
+    bool rgb_direct_mode;
 } esp_lv_adapter_profile_t;
 
 typedef struct {
@@ -46,7 +47,7 @@ typedef struct {
 } esp_lv_adapter_display_config_t;
 
 #define ESP_LV_ADAPTER_DISPLAY_RGB_DEFAULT_CONFIG(lcd, hor_res, ver_res, rotation) \
-    { (lcd), nullptr, (hor_res), (ver_res), (rotation), { false } }
+    { (lcd), nullptr, (hor_res), (ver_res), (rotation), { false, false } }
 
 typedef struct {
     lv_display_t *disp;
