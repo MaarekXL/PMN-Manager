@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory)][string]$BuildDirectory,
     [Parameter(Mandatory)][string]$ISCC,
     [string]$Python = 'python',
-    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$AgentVersion = '1.0.0'
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$AgentVersion = '1.1.0'
 )
 
 $ErrorActionPreference = 'Stop'

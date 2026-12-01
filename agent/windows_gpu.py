@@ -27,6 +27,15 @@ class Adapter:
     subsystem: int
     dedicated_bytes: int
     luid: tuple[int, int]
+    pci: tuple[int, int, int] | None = None
+
+    @property
+    def hardware_key(self):
+        prefix = f'{self.vendor:04x}:{self.device:04x}:{self.subsystem:08x}'
+        if self.pci is None:
+            return prefix
+        bus, device, function = self.pci
+        return f'{prefix}@{bus:02x}:{device:02x}.{function}'
 
 
 class AdapterDescription(ct.Structure):
@@ -38,12 +47,50 @@ class AdapterDescription(ct.Structure):
     ]
 
 
+class OpenAdapter(ct.Structure):
+    _fields_ = [('low', wt.DWORD), ('high', wt.DWORD), ('handle', wt.UINT)]
+
+
+class AdapterQuery(ct.Structure):
+    _fields_ = [('handle', wt.UINT), ('kind', wt.UINT), ('data', ct.c_void_p), ('size', wt.UINT)]
+
+
+class PciAddressReader:
+    def __init__(self):
+        gdi = ct.WinDLL('gdi32.dll', winmode=0x800)
+        self.open = gdi.D3DKMTOpenAdapterFromLuid
+        self.open.argtypes = [ct.POINTER(OpenAdapter)]
+        self.open.restype = wt.LONG
+        self.query = gdi.D3DKMTQueryAdapterInfo
+        self.query.argtypes = [ct.POINTER(AdapterQuery)]
+        self.query.restype = wt.LONG
+        self.close = gdi.D3DKMTCloseAdapter
+        self.close.argtypes = [ct.POINTER(wt.UINT)]
+        self.close.restype = wt.LONG
+
+    def read(self, luid):
+        high, low = luid
+        adapter = OpenAdapter(low, high)
+        if self.open(ct.byref(adapter)) != 0:
+            return None
+        try:
+            values = (wt.UINT * 3)()
+            query = AdapterQuery(adapter.handle, 6, ct.addressof(values), ct.sizeof(values))
+            if self.query(ct.byref(query)) == 0:
+                bus, device, function = values
+                if bus <= 255 and device <= 31 and function <= 7:
+                    return bus, device, function
+            return None
+        finally:
+            self.close(ct.byref(wt.UINT(adapter.handle)))
+
+
 def com_call(instance, slot, result, *parameters):
     table = ct.cast(instance, ct.POINTER(ct.POINTER(ct.c_void_p))).contents
     return ct.WINFUNCTYPE(result, ct.c_void_p, *parameters)(table[slot])
 
 
-def adapters():
+def adapters(include_location=False):
     dxgi = ct.WinDLL('dxgi.dll', winmode=0x800)  # LOAD_LIBRARY_SEARCH_SYSTEM32
     create_factory = dxgi.CreateDXGIFactory1
     create_factory.argtypes = [ct.c_void_p, ct.POINTER(ct.c_void_p)]
@@ -55,6 +102,12 @@ def adapters():
         raise OSError(f'CreateDXGIFactory1: 0x{status & 0xFFFFFFFF:08X}')
 
     result = []
+    address_reader = None
+    if include_location:
+        try:
+            address_reader = PciAddressReader()
+        except (OSError, AttributeError):
+            pass
     try:
         enum_adapters = com_call(factory, 12, wt.LONG, wt.UINT, ct.POINTER(ct.c_void_p))
         index = 0
@@ -70,9 +123,10 @@ def adapters():
                 desc = AdapterDescription()
                 get_desc = com_call(adapter, 10, wt.LONG, ct.POINTER(AdapterDescription))
                 if get_desc(adapter, ct.byref(desc)) >= 0 and not desc.flags & DXGI_ADAPTER_FLAG_SOFTWARE:
+                    luid = (desc.luid_high & 0xFFFFFFFF, desc.luid_low)
                     result.append(Adapter(
                         desc.description, desc.vendor, desc.device, desc.subsystem,
-                        desc.dedicated_video, (desc.luid_high & 0xFFFFFFFF, desc.luid_low),
+                        desc.dedicated_video, luid, address_reader.read(luid) if address_reader else None,
                     ))
             finally:
                 com_call(adapter, 2, wt.ULONG)(adapter)

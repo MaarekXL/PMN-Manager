@@ -17,7 +17,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Use an x64 Windows Python installation.' }
 
 function Build-Agent([string]$Name, [string]$Mode) {
     $argsPyInstaller = @('--noconfirm', $Mode, '--onefile', '--noupx', '--name', $Name,
-        '--specpath', $build, '--workpath', (Join-Path $build 'pyinstaller'), '--distpath', $package)
+        '--specpath', $build, '--workpath', (Join-Path $build 'pyinstaller'), '--distpath', $package,
+        '--hidden-import', 'pystray._win32',
+        '--add-data', ((Join-Path $PSScriptRoot 'installer/p-mark.webp') + ':installer'))
     if ($Icon) { $argsPyInstaller += @('--icon', $Icon) }
     & $Python -m PyInstaller @argsPyInstaller (Join-Path $PSScriptRoot 'pc_stats_agent.py')
     if ($LASTEXITCODE -ne 0) { throw "$Name compilation failed." }

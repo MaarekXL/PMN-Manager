@@ -1,6 +1,5 @@
 """Configuration and lifecycle for an installed per-user Windows agent."""
 
-import configparser
 import ctypes as ct
 from ctypes import wintypes as wt
 import hashlib
@@ -9,6 +8,9 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 import sys
 import time
+import winreg
+
+import psutil
 
 
 def install_dir():
@@ -16,27 +18,28 @@ def install_dir():
     return Path(launcher).resolve().parent
 
 
-def load_config(args, parser):
-    parser_config = configparser.ConfigParser(interpolation=None)
-    path = install_dir() / 'agent.ini'
+STARTUP_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
+STARTUP_VALUE = 'PMNManagerAgent'
+
+
+def starts_at_signin():
     try:
-        with path.open(encoding='utf-8-sig') as file:
-            parser_config.read_file(file)
-        section = parser_config['agent']
-        args.display = section.get('display', '').strip()
-        args.port = section.getint('port', 42100)
-        args.id = section.getint('id', 0)
-        args.name = section.get('name', '').strip() or args.name
-        args.gpu = section.get('gpu', '').strip() or None
-        args.interval = section.getfloat('interval', 1)
-        args.storage = section.get('storage', 'all').strip()
-        args.interface = section.get('interface', '').strip() or None
-        args.sensors = section.getboolean('sensors', True)
-        args.gpu_slot = [line.strip() for line in section.get('gpu_slot', '').splitlines() if line.strip()]
-    except (OSError, UnicodeError, KeyError, ValueError, configparser.Error) as error:
-        parser.error(f'Cannot read {path}: {error}')
-    if not 0 <= args.id <= 15:
-        parser.error('PC ID must be between 0 and 15.')
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_KEY) as key:
+            return bool(winreg.QueryValueEx(key, STARTUP_VALUE)[0])
+    except FileNotFoundError:
+        return False
+
+
+def set_starts_at_signin(enabled):
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, STARTUP_KEY, 0, winreg.KEY_SET_VALUE) as key:
+        if enabled:
+            launcher = install_dir() / 'PMN-Agent-Background.exe'
+            winreg.SetValueEx(key, STARTUP_VALUE, 0, winreg.REG_SZ, f'"{launcher}" --tray')
+        else:
+            try:
+                winreg.DeleteValue(key, STARTUP_VALUE)
+            except FileNotFoundError:
+                pass
 
 
 class EventApi:
@@ -57,8 +60,8 @@ class EventApi:
             method.argtypes = parameters
             method.restype = result
 
-    def open(self):
-        handle = self.kernel.OpenEventW(0x0002, False, self.name)  # EVENT_MODIFY_STATE
+    def open(self, suffix=''):
+        handle = self.kernel.OpenEventW(0x0002, False, self.name + suffix)  # EVENT_MODIFY_STATE
         if not handle and ct.get_last_error() != 2:  # ERROR_FILE_NOT_FOUND
             raise ct.WinError(ct.get_last_error())
         return handle
@@ -72,23 +75,55 @@ class InstalledRun:
         if not self.handle:
             raise ct.WinError(ct.get_last_error())
         self.already_running = ct.get_last_error() == 183  # ERROR_ALREADY_EXISTS
+        self.show_event = None
         return self
 
     def __exit__(self, *_):
+        if self.show_event:
+            self.api.kernel.CloseHandle(self.show_event)
         self.api.kernel.CloseHandle(self.handle)
 
     def wait(self, seconds):
-        status = self.api.kernel.WaitForSingleObject(self.handle, round(seconds * 1000))
+        return self._wait(self.handle, seconds)
+
+    def _wait(self, handle, seconds):
+        status = self.api.kernel.WaitForSingleObject(handle, round(seconds * 1000))
         if status == 0xFFFFFFFF:
             raise ct.WinError(ct.get_last_error())
         return status == 0
+
+    def listen_for_settings(self):
+        self.show_event = self.api.kernel.CreateEventW(None, False, False, self.api.name + '-show')
+        if not self.show_event:
+            raise ct.WinError(ct.get_last_error())
+
+    def settings_requested(self):
+        return self._wait(self.show_event, 0)
+
+    def request_settings(self):
+        for _ in range(10):
+            handle = self.api.open('-show')
+            if handle:
+                try:
+                    self.api.kernel.SetEvent(handle)
+                finally:
+                    self.api.kernel.CloseHandle(handle)
+                return
+            time.sleep(0.1)
 
 
 def stop_installed():
     api = EventApi()
     handle = api.open()
     if not handle:
-        return True
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and starting_installed_agent():
+            time.sleep(0.1)
+            handle = api.open()
+            if handle:
+                break
+        if not handle:
+            return not starting_installed_agent()
     try:
         if not api.kernel.SetEvent(handle):
             raise ct.WinError(ct.get_last_error())
@@ -101,6 +136,20 @@ def stop_installed():
             return True
         api.kernel.CloseHandle(handle)
         time.sleep(0.1)
+    return False
+
+
+def starting_installed_agent():
+    launcher = install_dir() / 'PMN-Agent-Background.exe'
+    for process in psutil.process_iter(['name']):
+        if (process.info['name'] or '').casefold() != launcher.name.casefold():
+            continue
+        try:
+            if (Path(process.exe()).resolve() == launcher and
+                    '--stop-installed' not in process.cmdline()[1:]):
+                return True
+        except (psutil.Error, OSError):
+            continue
     return False
 
 

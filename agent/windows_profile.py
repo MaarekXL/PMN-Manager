@@ -1,0 +1,223 @@
+"""Installed telemetry settings and stable GPU-to-PC-ID assignments."""
+
+import configparser
+from collections import Counter
+from dataclasses import asdict, dataclass, replace
+import ipaddress
+import json
+import os
+import re
+import socket
+from types import SimpleNamespace
+
+from windows_stats import select_gpu
+
+
+IDS = range(16)
+HOST_LABEL = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', re.I)
+
+
+@dataclass(frozen=True)
+class GpuSlot:
+    key: str
+    name: str
+    pc_id: int | None
+    enabled: bool
+
+
+@dataclass(frozen=True)
+class Profile:
+    display: str = ''
+    port: int = 42100
+    name: str = ''
+    interval: float = 1.0
+    sensors: bool = True
+    storage: str = 'all'
+    interface: str = ''
+    paused: bool = False
+    slots: tuple[GpuSlot, ...] = ()
+
+    def validate(self):
+        if self.display:
+            host = self.display.removesuffix('.')
+            try:
+                ipaddress.IPv4Address(self.display)
+            except ipaddress.AddressValueError:
+                if (len(host) > 253 or not all(HOST_LABEL.fullmatch(label) for label in host.split('.'))
+                        or all(char.isdigit() or char == '.' for char in host)):
+                    raise ValueError('Enter an IPv4 address or host name without a URL or port.') from None
+        if type(self.port) is not int or not 1 <= self.port <= 65535:
+            raise ValueError('UDP port must be between 1 and 65535.')
+        if not 0.25 <= self.interval <= 5:
+            raise ValueError('Update interval must be between 0.25 and 5 seconds.')
+        if len(self.name) > 48:
+            raise ValueError('PC name must be at most 48 characters.')
+        if not self.storage:
+            raise ValueError('Storage must be “all” or a drive path.')
+        assigned = set()
+        keys = set()
+        for row in self.slots:
+            if not row.key or row.key in keys or type(row.enabled) is not bool:
+                raise ValueError('The GPU list contains a duplicate hardware entry.')
+            keys.add(row.key)
+            if row.pc_id is None and not row.enabled:
+                continue
+            if type(row.pc_id) is not int or row.pc_id not in IDS or row.pc_id in assigned:
+                raise ValueError('Each enabled GPU needs a distinct PC ID from 0 to 15.')
+            assigned.add(row.pc_id)
+
+
+def adapter_map(inventory):
+    counts = Counter(adapter.hardware_key for adapter in inventory)
+    return {adapter.hardware_key: adapter for adapter in inventory if counts[adapter.hardware_key] == 1}
+
+
+def reconcile(profile, inventory, *, enable_new=False):
+    known = adapter_map(inventory)
+    slots = []
+    for row in profile.slots:
+        key = row.key
+        if key.startswith('legacy:'):
+            try:
+                candidate = select_gpu(tuple(known.values()), key.removeprefix('legacy:'))
+            except ValueError:
+                pass
+            else:
+                if not any(other.key == candidate.hardware_key for other in profile.slots + tuple(slots)):
+                    key = candidate.hardware_key
+        slots.append(replace(row, key=key, name=known[key].name if key in known else row.name))
+
+    used = {row.pc_id for row in slots}
+    existing = {row.key for row in slots}
+    for key, adapter in sorted(known.items(), key=lambda item: (-item[1].dedicated_bytes, item[0])):
+        if key in existing:
+            continue
+        slot = next((ident for ident in IDS if ident not in used), None)
+        used.add(slot)
+        slots.append(GpuSlot(key, adapter.name, slot, enable_new and slot is not None))
+    return replace(profile, slots=tuple(slots))
+
+
+def assign_id(profile, key, new_id):
+    selected = next(row for row in profile.slots if row.key == key)
+    if new_id is not None and new_id not in IDS:
+        raise ValueError('PC ID must be between 0 and 15.')
+    return replace(profile, slots=tuple(
+        replace(row, pc_id=new_id, enabled=row.enabled and new_id is not None) if row.key == key
+        else replace(row, pc_id=selected.pc_id, enabled=row.enabled and selected.pc_id is not None)
+        if new_id is not None and row.pc_id == new_id else row
+        for row in profile.slots
+    ))
+
+
+def _legacy_section(path):
+    parser = configparser.ConfigParser(interpolation=None)
+    with path.open(encoding='utf-8-sig') as file:
+        parser.read_file(file)
+    return parser['agent']
+
+
+def _preferences(profile, section):
+    readers = {'port': section.getint, 'interval': section.getfloat, 'sensors': section.getboolean}
+    keys = ('display', 'port', 'name', 'interval', 'sensors', 'storage', 'interface')
+    return replace(profile, **{
+        key: readers[key](key) if key in readers else section[key].strip()
+        for key in keys if key in section
+    })
+
+
+def _legacy_slots(section, inventory, profile, *, overlay=False):
+    if not {'id', 'gpu', 'gpu_slot'}.intersection(section):
+        return profile
+    known = adapter_map(inventory)
+    main = max(known.values(), key=lambda adapter: adapter.dedicated_bytes, default=None)
+    previous = profile.slots if overlay else ()
+    first = previous[0] if previous else None
+    requested = [(section.getint('id', first.pc_id if first and first.pc_id is not None else 0),
+                  section.get('gpu', '').strip(), first if 'gpu' not in section else None)]
+    for line in section.get('gpu_slot', '').splitlines():
+        if line.strip():
+            ident, selector = line.split('=', 1)
+            requested.append((int(ident), selector.strip(), None))
+    slots = []
+    for ident, selector, retained in requested:
+        if retained:
+            slots.append(replace(retained, pc_id=ident, enabled=True))
+            continue
+        try:
+            adapter = select_gpu(tuple(known.values()), selector) if selector else main
+        except ValueError:
+            adapter = None
+        if adapter:
+            row = GpuSlot(adapter.hardware_key, adapter.name, ident, True)
+        elif selector:
+            row = GpuSlot(f'legacy:{selector}', selector, ident, True)
+        else:
+            row = GpuSlot('system', 'System telemetry', ident, True)
+        slots.append(row)
+    if previous:
+        tail = previous[2 if 'gpu_slot' in section else 1:]
+        slots.extend(row for row in tail if row.key not in {slot.key for slot in slots})
+    return replace(profile, slots=tuple(slots))
+
+
+def read_profile(directory, inventory):
+    """Return settings plus any provisioning file to consume after a successful save."""
+    settings = directory / 'settings.json'
+    legacy = directory / 'agent.ini'
+    provision = directory / 'provision.ini'
+    try:
+        if settings.is_file():
+            saved = json.loads(settings.read_text(encoding='utf-8'))
+            if saved.pop('version') != 1:
+                raise ValueError('Unsupported settings file version.')
+            saved['slots'] = tuple(GpuSlot(**row) for row in saved.get('slots', ()))
+            profile = Profile(**saved)
+        elif legacy.is_file():
+            section = _legacy_section(legacy)
+            profile = _legacy_slots(section, inventory, _preferences(Profile(), section))
+        else:
+            profile = reconcile(Profile(), inventory, enable_new=True)
+            if not profile.slots:
+                profile = replace(profile, slots=(GpuSlot('system', 'System telemetry', 0, True),))
+        if provision.is_file():
+            section = _legacy_section(provision)
+            profile = _legacy_slots(section, inventory, _preferences(profile, section),
+                                    overlay=settings.is_file() or legacy.is_file())
+        profile = reconcile(profile, inventory)
+        profile.validate()
+    except (OSError, configparser.Error, KeyError, TypeError, ValueError, UnicodeError) as error:
+        raise ValueError(f'Could not load PMN settings. {error}') from error
+    return profile, provision if provision.is_file() else None
+
+
+def write_profile(directory, profile):
+    profile.validate()
+    path = directory / 'settings.json'
+    temporary = path.with_suffix('.tmp')
+    with temporary.open('w', encoding='utf-8') as file:
+        json.dump({'version': 1, **asdict(profile)}, file, ensure_ascii=False, indent=2)
+        file.write('\n')
+        file.flush()
+        os.fsync(file.fileno())
+    temporary.replace(path)
+
+
+def collector_plan(profile, inventory, sample=False):
+    adapter_by_key = adapter_map(inventory)
+    hostname = profile.name or socket.gethostname()
+    selected = [row for row in profile.slots
+                if row.enabled and (row.key in adapter_by_key or row.key == 'system')]
+    slots = []
+    for row in selected:
+        adapter = adapter_by_key.get(row.key)
+        name = hostname
+        if len(selected) > 1 and adapter:
+            label = ' / ' + adapter.name[:32]
+            name = hostname[:48 - len(label)] + label
+        slots.append((row.pc_id, name, adapter))
+    args = SimpleNamespace(
+        display=profile.display, port=profile.port, interval=profile.interval, sensors=profile.sensors,
+        storage=profile.storage, interface=profile.interface or None, sample=sample,
+    )
+    return args, slots

@@ -18,6 +18,6 @@ python3 -m venv .pio/venv
 
 The application image is `.pio/build/pc_stats/firmware.bin`. ESP-IDF is rebuilt with 64-byte data-cache lines for the RGB bounce buffers.
 
-See the [setup guide](PC_STATS.md) for flashing, adding PCs and installing the Debian or Windows agent. The guide also documents the UDP telemetry format. The [Windows installer](https://github.com/MaarekXL/PMN-Manager/releases/tag/windows-agent-v1.0.0) is available under Releases.
+See the [setup guide](PC_STATS.md) for flashing, adding PCs and installing the Debian or Windows agent. The guide also documents the UDP telemetry format. Download the [Windows installer](https://github.com/MaarekXL/PMN-Manager/releases/tag/windows-agent-v1.1.0) or see the [Debian and firmware backlog](agent/TODO-DEBIAN-FIRMWARE.md).
 
 The firmware is based on the Waveshare display code from the KControl project. The `waveshare_esp32_s3_lcd_4_3` build environment still builds the original Keryx display firmware. [KControl](https://github.com/MaarekXL/KControl)
