@@ -217,9 +217,9 @@ class HardwareSensors:
         self.process.stdout.close()
 
 
-def inventory_or_empty():
+def inventory_or_empty(include_location=False):
     try:
-        return adapters()
+        return adapters(include_location)
     except OSError as error:
         print(f'GPU inventory unavailable: {error}', file=sys.stderr)
         return []
@@ -230,20 +230,25 @@ class WindowsCollector:
     def print_gpus():
         print(json.dumps([
             {'index': i, 'name': adapter.name, 'vendor': VENDORS.get(adapter.vendor, f'{adapter.vendor:04X}'),
-             'dedicated_gib': round(adapter.dedicated_bytes / GIB, 2)}
-            for i, adapter in enumerate(inventory_or_empty())
+             'dedicated_gib': round(adapter.dedicated_bytes / GIB, 2), 'hardware_key': adapter.hardware_key}
+            for i, adapter in enumerate(inventory_or_empty(include_location=True))
         ], ensure_ascii=True, indent=2))
 
-    def __init__(self, args, parser):
+    def __init__(self, args, parser=None, *, inventory=None, slots=None):
         self.args = args
-        self.inventory = inventory_or_empty()
+        self.inventory = inventory if inventory is not None else inventory_or_empty()
         try:
-            self.slots = gpu_slots(args, self.inventory)
+            self.slots = slots if slots is not None else gpu_slots(args, self.inventory)
             self.storage = Storage(args.storage)
         except (ValueError, OSError) as error:
-            parser.error(str(error))
+            if parser:
+                parser.error(str(error))
+            raise
         if args.interface and args.interface not in psutil.net_io_counters(pernic=True):
-            parser.error(f'Network interface "{args.interface}" was not found.')
+            error = f'Network interface "{args.interface}" was not found.'
+            if parser:
+                parser.error(error)
+            raise ValueError(error)
         self.cpu_name = firmware_text(read_cpu_name())
         version = sys.getwindowsversion()
         client = '11' if version.build >= 22000 else '10'

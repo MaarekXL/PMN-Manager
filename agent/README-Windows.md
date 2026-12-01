@@ -1,53 +1,50 @@
-# Agent PMN-Manager pour Windows 11
+# PMN Manager Agent for Windows 11
 
-Téléchargez et lancez [l’installateur Windows x64](https://github.com/MaarekXL/PMN-Manager/releases/tag/windows-agent-v1.0.0). Il installe l’agent pour votre compte, avec Python et .NET intégrés. Choisissez le français ou l’anglais, puis saisissez l’adresse de l’écran, le port UDP (42100 par défaut) et un ID PC libre. Vous pouvez laisser l’adresse vide et terminer la configuration plus tard.
+Run the [Windows installer](https://github.com/MaarekXL/PMN-Manager/releases/tag/windows-agent-v1.1.0) and open **PMN Manager**. Installation is per user and includes the required runtimes. The installer and application are in English. On an upgrade from 1.0.0, the agent imports the existing destination and GPU IDs.
 
-L’agent envoie le JSON v1 du firmware PMN-Manager sur le réseau local. Le démarrage automatique, proposé par l’installateur, a lieu à l’ouverture de votre session Windows. Le menu Démarrer donne accès aux raccourcis pour lancer, arrêter et configurer l’agent. La version x64 peut s’installer sur un Windows 11 Arm64 disposant de l’émulation x64. La télémétrie matérielle sur Arm64 reste à valider.
+Enter the display’s IPv4 address or host name, leave UDP port **42100** unless you changed it, then review the detected GPUs and click **Apply settings**. One enabled GPU occupies one PC ID. Reserve distinct IDs across all computers connected to the same display.
 
-## Vos deux machines
+| PC | Detected GPU to enable | Suggested PC ID |
+|---|---|---:|
+| Local workstation | NVIDIA GeForce RTX 4070 | 0 |
+| Local workstation | Intel UHD Graphics 770 | 1 |
+| Techmaster | Intel Arc A750 | 2 |
+| Techmaster | AMD Radeon RX 7600 | 3 |
 
-Si les ID sont libres, remplissez les champs de l’assistant avec ces valeurs.
+Use **Change ID** to set an ID, swap two local assignments after reviewing the proposed change, or release an ID by leaving it blank. **Use next free ID** considers only IDs assigned on the current PC. Check the display’s **PCs** page before changing IDs shared with other computers. Temporarily unavailable GPUs keep their IDs. GPUs first detected after initial setup remain disabled until enabled. A single PC can use up to 16 IDs if they are available on the display.
 
-| Machine | ID du PC | GPU principal | Deuxième GPU | ID du deuxième GPU |
-|---|---:|---|---|---:|
-| Poste local | 0 | `RTX 4070` | `UHD` | 1 |
-| Techmaster | 2 | `A750` | `RX 7600` | 3 |
+## Notification area
 
-L’écran affiche un GPU par fiche. Sélectionnez une fiche dans **PCs** avec **Show on display**. Laissez le GPU principal vide pour choisir automatiquement la carte qui expose le plus de mémoire vidéo dédiée. Les sélecteurs acceptent un fragment de nom unique ou l’index de `--list-gpus`.
+Click the PARMETON icon to open settings, or right-click for **Start telemetry**, **Pause telemetry**, **Diagnostics**, **Open logs** and **Exit**. Check the taskbar’s hidden-icons area if needed. Closing the window keeps the agent running in the notification area. Enable **Start PMN Manager when I sign in to Windows** in settings to launch it at sign-in.
 
-## Vérifier les GPU et la configuration installée
+The **Sending** status means that Windows accepted the UDP send. Verify reception in **PCs** on the display. Diagnostics records the last send and provides a shortcut to that page. Unavailable sensor measurements appear as dashes on the display. The agent monitors NVIDIA, Intel and AMD drivers; readings depend on the active driver and hardware. Windows 11 x64 is the tested target. Windows on Arm can use x64 emulation, subject to driver compatibility.
 
-Ouvrez PowerShell dans le dossier d’installation. Le dossier par défaut est `%LOCALAPPDATA%\Programs\PMN Manager Agent`.
+## Command-line diagnostics
+
+Open PowerShell in `%LOCALAPPDATA%\Programs\PMN Manager Agent` or your chosen installation folder.
 
 ```powershell
 .\PMN-Agent.exe --list-gpus
 .\PMN-Agent.exe --installed --sample
+.\PMN-Agent.exe --stop-installed
 ```
 
-`--sample` affiche les mesures localement. Pour appliquer un changement dans `agent.ini`, arrêtez puis relancez l’agent avec les raccourcis du menu Démarrer. Consultez `agent.log` dans le dossier d’installation en cas de problème. Vous pouvez relancer l’installateur pour modifier les valeurs ou le démarrage automatique. Retirez l’agent depuis **Paramètres > Applications > Applications installées**.
+The standalone command-line agent also accepts a target and GPU options directly. See `PMN-Agent.exe --help`.
 
-## Mesures
-
-- Les compteurs Windows séparent la charge par GPU. Le pilote de chaque carte doit être actif dans Windows.
-- Sur NVIDIA, l’agent utilise aussi `nvidia-smi` pour la charge, la température, la fréquence et la puissance.
-- `--sensors` démarre le lecteur local de [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/tag/v0.9.6). Il complète les relevés AMD et Intel, et peut fournir la température et la puissance du CPU lorsque ces capteurs sont accessibles. Les relevés disponibles varient selon le pilote, le matériel et le compte Windows. L’agent fonctionne avec un compte standard et n’installe aucun pilote.
-- Les valeurs indisponibles s’affichent à `null` dans le JSON et sous forme de tirets sur l’écran. La vitesse du ventilateur CPU reste indisponible dans cette version.
-- `--storage 'C:\'` limite les relevés à un volume. Par défaut, l’agent additionne les volumes fixes montés avec une lettre de lecteur. `--interface 'Ethernet'` fixe l’interface réseau. Par défaut, la route vers l’écran choisit l’interface. `--interval` accepte 0,25 à 5 secondes, avec un point comme séparateur décimal.
-
-## Installation silencieuse
+## Unattended installation
 
 ```powershell
-.\PMN-Manager-Agent-Setup-1.0.0-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DISPLAY=192.0.2.10 /PCID=2 /PCNAME=Techmaster /GPU=A750 '/GPU2=RX 7600' /GPUID2=3 /TASKS=autostart
+.\PMN-Manager-Agent-Setup-1.1.0-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DISPLAY=192.0.2.10 /PCID=2 /PCNAME=Techmaster /GPU=A750 '/GPU2=RX 7600' /GPUID2=3 /TASKS=autostart
 ```
 
-Remplacez l’adresse d’exemple. Utilisez `/TASKS=!autostart` pour désactiver le lancement à l’ouverture de session. `/UDPPORT=42100` permet de préciser un autre port. L’agent en arrière-plan démarre à la fin de l’installation silencieuse si le démarrage automatique est activé et qu’une adresse est configurée.
+The address is an example. Use `/TASKS=!autostart` to turn off Windows sign-in startup. `/UDPPORT=42100` selects a custom port. An unattended install with startup enabled launches the agent in the notification area. When startup is disabled, open **PMN Manager** to apply the provisioned settings. Omitted connection options retain their existing values on upgrade.
 
-## Compiler l’installateur depuis les sources
+## Build from source
 
-Utilisez un Python Windows x64, le SDK .NET 10 et Inno Setup 6.7.4. Lancez PowerShell à la racine du dépôt et adaptez le chemin de `ISCC.exe`.
+Use Windows x64 Python, the .NET 10 SDK and Inno Setup 6.7.4.
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install psutil==7.2.2 pyinstaller==6.22.3 Pillow==12.2.0
+.\.venv\Scripts\python.exe -m pip install psutil==7.2.2 pyinstaller==6.22.3 Pillow==12.2.0 pystray==0.19.5
 .\agent\build-windows-installer.ps1 -Python .\.venv\Scripts\python.exe -ISCC 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' -OutputDirectory .\dist -BuildDirectory .\build
 ```

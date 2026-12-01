@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import sys
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 
 BACKGROUND = '#060A18'
@@ -16,14 +16,12 @@ TEXT = '#EDEFF3'
 
 
 def mark(width=256):
-    image = Image.new('RGBA', (256, 256))
-    draw = ImageDraw.Draw(image)
-    draw.rounded_rectangle((7, 7, 248, 248), radius=54, fill=BACKGROUND)
-    draw.rounded_rectangle((19, 19, 236, 236), radius=44, fill=PANEL, outline=TRACK, width=5)
-    draw.line([(46, 147), (82, 147), (103, 106), (126, 165), (161, 98), (180, 119), (210, 119)],
-              fill=CYAN, width=13, joint='curve')
-    draw.ellipse((193, 103, 225, 135), fill=RED)
-    return image.resize((width, width), Image.Resampling.LANCZOS)
+    with Image.open(Path(__file__).with_name('p-mark.webp')) as source:
+        artwork = ImageOps.contain(source.convert('RGBA'), (width - width // 8, width - width // 8))
+    image = Image.new('RGBA', (width, width))
+    ImageDraw.Draw(image).rounded_rectangle((0, 0, width - 1, width - 1), radius=width // 5, fill=BACKGROUND)
+    image.alpha_composite(artwork, ((width - artwork.width) // 2, (width - artwork.height) // 2))
+    return image
 
 
 def sidebar(path):
@@ -43,9 +41,9 @@ def sidebar(path):
     image.paste(symbol, (89, 160), symbol)
     font_dir = Path(os.environ.get('WINDIR', r'C:\Windows')) / 'Fonts'
     title = ImageFont.truetype(str(font_dir / 'segoeuib.ttf'), 66)
-    subtitle = ImageFont.truetype(str(font_dir / 'segoeui.ttf'), 24)
+    subtitle = ImageFont.truetype(str(font_dir / 'segoeui.ttf'), 20)
     draw.text((164, 361), 'PMN', font=title, fill=TEXT, anchor='mm')
-    draw.text((164, 412), 'MANAGER', font=subtitle, fill=CYAN, anchor='mm')
+    draw.text((164, 412), 'PARMETON NETWORK', font=subtitle, fill=CYAN, anchor='mm')
     image.save(path)
 
 

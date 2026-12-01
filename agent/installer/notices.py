@@ -14,6 +14,8 @@ UPSTREAM_LICENSES = {
     'LibreHardwareMonitor-THIRD-PARTY-NOTICES.txt':
         'https://raw.githubusercontent.com/LibreHardwareMonitor/LibreHardwareMonitor/v0.9.6/THIRD-PARTY-NOTICES.txt',
     'Mono.Posix-LICENSE.txt': 'https://raw.githubusercontent.com/mono/mono/main/LICENSE',
+    'pystray-COPYING.LGPL.txt': 'https://raw.githubusercontent.com/moses-palmer/pystray/v0.19.5/COPYING.LGPL',
+    'pystray-COPYING.GPL.txt': 'https://raw.githubusercontent.com/moses-palmer/pystray/v0.19.5/COPYING',
 }
 
 
@@ -24,10 +26,12 @@ def version(package, assets):
 def main(output, packages, manifest):
     output.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(Path(sys.base_prefix) / 'LICENSE.txt', output / 'Python-LICENSE.txt')
-    for package, target in [('psutil', 'psutil-LICENSE.txt'), ('pyinstaller', 'PyInstaller-COPYING.txt')]:
+    for package, target in [('psutil', 'psutil-LICENSE.txt'), ('pyinstaller', 'PyInstaller-COPYING.txt'),
+                            ('pillow', 'Pillow-LICENSE.txt'), ('six', 'six-LICENSE.txt')]:
         dist = metadata.distribution(package)
         license_file = next(path for path in dist.files
-                            if path.name.casefold() in ('license', 'copying.txt') and '.dist-info' in str(path))
+                            if path.name.casefold() in ('license', 'license.txt', 'copying.txt')
+                            and '.dist-info' in str(path))
         shutil.copyfile(dist.locate_file(license_file), output / target)
 
     assets = json.loads(manifest.read_text(encoding='utf-8'))
@@ -52,6 +56,7 @@ def main(output, packages, manifest):
         'DiskInfoToolkit source https://github.com/Blacktempel/DiskInfoToolkit/tree/25319eae5781e75bcf141e844ceab2afe94d40ea',
         'RAMSPDToolkit-NDD source https://github.com/Blacktempel/RAMSPDToolkit/tree/3b47b960e0830fef344624ad5e389675d5f0a1ce',
         'Mono.Posix.NETStandard https://www.nuget.org/packages/Mono.Posix.NETStandard/1.0.0',
+        'pystray 0.19.5 source https://github.com/moses-palmer/pystray/tree/v0.19.5',
         f'Microsoft .NET Runtime {runtime} source https://github.com/dotnet/runtime',
     ]
     (output / 'SOURCES.txt').write_text('\n'.join(notices) + '\n', encoding='utf-8')

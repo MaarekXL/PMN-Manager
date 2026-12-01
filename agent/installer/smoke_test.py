@@ -1,6 +1,5 @@
 """Verify the installer and installed agent on a disposable Windows account or clean machine."""
 
-import configparser
 import json
 from pathlib import Path
 import socket
@@ -11,6 +10,7 @@ import winreg
 
 
 STARTUP_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
+STARTUP_VALUE = 'PMNManagerAgent'
 UNINSTALL_KEY = (r'Software\Microsoft\Windows\CurrentVersion\Uninstall'
                  r'\{49137844-8017-45CD-BFB5-95737995FC76}_is1')
 
@@ -29,10 +29,7 @@ def run(executable, *args, **kwargs):
 
 
 def read_settings(app):
-    config = configparser.ConfigParser(interpolation=None)
-    with (app / 'agent.ini').open(encoding='utf-8-sig') as file:
-        config.read_file(file)
-    return dict(config['agent'])
+    return json.loads((app / 'settings.json').read_text(encoding='utf-8'))
 
 
 def sample(agent):
@@ -48,7 +45,7 @@ def receive_packets(receiver):
 
 
 def main(setup, work):
-    if registry_value(STARTUP_KEY, 'PMNManagerAgent') or registry_value(UNINSTALL_KEY, 'DisplayName'):
+    if registry_value(STARTUP_KEY, STARTUP_VALUE) or registry_value(UNINSTALL_KEY, 'DisplayName'):
         raise RuntimeError('Smoke test requires a Windows account without an existing PMN Agent installation.')
     root = Path(tempfile.mkdtemp(prefix='pmntest-', dir=work)).resolve()
     app = root / 'Agent with spaces'
@@ -65,14 +62,14 @@ def main(setup, work):
                 f'/UDPPORT={port}', '/PCID=6', '/PCNAME=PMN Test é', f'/LOG={root / "install.log"}')
             display_name = registry_value(UNINSTALL_KEY, 'DisplayName')
             assert display_name and display_name.startswith('PMN Manager Agent'), display_name
-            startup = registry_value(STARTUP_KEY, 'PMNManagerAgent')
-            assert startup and str(app) in startup and '--installed' in startup, startup
+            startup = registry_value(STARTUP_KEY, STARTUP_VALUE)
+            assert startup and str(app) in startup and '--tray' in startup, startup
             assert (app / 'sensors' / 'PMN-Sensors.exe').is_file()
             assert (app / 'licenses' / 'LibreHardwareMonitor-LICENSE.txt').is_file()
             receive_packets(receiver)
             assert sample(agent)['id'] == 6
             settings = read_settings(app)
-            assert settings['name'] == 'PMN Test é', settings
+            assert settings['name'] == 'PMN Test é' and settings['slots'][0]['pc_id'] == 6, settings
             run(setup, *silent, destination, '/TASKS=autostart', f'/LOG={root / "upgrade.log"}')
             assert read_settings(app) == settings
             receive_packets(receiver)
@@ -93,15 +90,15 @@ def main(setup, work):
                 raise AssertionError('The installed agent continued sending after stop.')
 
             run(setup, *silent, destination, '/TASKS=!autostart', f'/LOG={root / "disable-startup.log"}')
-            assert registry_value(STARTUP_KEY, 'PMNManagerAgent') is None
+            assert registry_value(STARTUP_KEY, STARTUP_VALUE) is None
             assert read_settings(app) == settings
     finally:
         if uninstaller.is_file():
             run(uninstaller, *silent, f'/LOG={root / "uninstall.log"}')
 
     assert registry_value(UNINSTALL_KEY, 'DisplayName') is None
-    assert registry_value(STARTUP_KEY, 'PMNManagerAgent') is None
-    assert not agent.exists() and not (app / 'agent.ini').exists() and not (app / 'agent.log').exists()
+    assert registry_value(STARTUP_KEY, STARTUP_VALUE) is None
+    assert not agent.exists() and not (app / 'settings.json').exists() and not (app / 'agent.log').exists()
     print(f'Install, local UDP, upgrade, startup toggle, stop and uninstall passed. Logs: {root}')
 
 

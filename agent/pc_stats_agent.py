@@ -2,7 +2,6 @@
 """Send PC metrics to PMN-Manager over the local network."""
 
 import argparse
-from contextlib import nullcontext
 import csv
 import json
 import math
@@ -267,7 +266,7 @@ class Collector:
         }
 
 
-def send_samples(args, collect, stop_requested=None):
+def send_samples(args, collect, stop_requested=None, report=None):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
         next_error_log = 0
         next_sample = time.monotonic() + args.interval
@@ -290,6 +289,8 @@ def send_samples(args, collect, stop_requested=None):
                     send_error = error
             if args.sample:
                 return
+            if report:
+                report(send_error)
             now = time.monotonic()
             if send_error is None:
                 next_error_log = 0
@@ -312,11 +313,13 @@ def main():
     parser.add_argument('--interval', type=float, default=1.0, help='Seconds between updates')
     parser.add_argument('--sample', action='store_true', help='Print one update locally')
     if sys.platform == 'win32':
-        from windows_install import InstalledRun, load_config, stop_installed
-        from windows_stats import WindowsCollector, add_arguments
+        from windows_install import install_dir, stop_installed
+        from windows_stats import WindowsCollector, add_arguments, inventory_or_empty
         add_arguments(parser)
-        parser.add_argument('--installed', action='store_true', help='Use agent.ini from the installed application')
+        parser.add_argument('--installed', action='store_true', help='Use the installed application settings')
         parser.add_argument('--stop-installed', action='store_true', help='Stop the installed background agent')
+        parser.add_argument('--tray', action='store_true', help='Start the Windows desktop agent in the notification area')
+        parser.add_argument('--settings', action='store_true', help='Open PMN Agent settings')
     else:
         parser.add_argument('--intel-gpu-top', default=shutil.which('intel_gpu_top'), help='Optional path to intel_gpu_top')
     args = parser.parse_args()
@@ -327,8 +330,23 @@ def main():
         if not stop_installed():
             parser.exit(1, 'The installed PMN agent did not stop in time.\n')
         return
+    if sys.platform == 'win32' and (args.tray or args.settings or (args.installed and not args.sample)):
+        from windows_desktop import run_desktop
+        run_desktop(args.settings, send_samples)
+        return
     if getattr(args, 'installed', False):
-        load_config(args, parser)
+        from windows_profile import collector_plan, read_profile
+        inventory = inventory_or_empty(include_location=True)
+        try:
+            profile, _ = read_profile(install_dir(), inventory)
+        except ValueError as error:
+            parser.error(str(error))
+        settings, slots = collector_plan(profile, inventory, sample=True)
+        if not slots:
+            parser.error('No enabled GPU or system telemetry slot is available.')
+        with WindowsCollector(settings, parser, inventory=inventory, slots=slots) as collector:
+            send_samples(settings, collector.sample)
+        return
     if (not args.display and not args.sample) or not 1 <= args.port <= 65535:
         parser.error('A display address and a valid port are required in streaming mode.')
     if not math.isfinite(args.interval) or not 0.25 <= args.interval <= 5:
@@ -338,13 +356,8 @@ def main():
         parser.error('A PC name is required.')
 
     if sys.platform == 'win32':
-        with InstalledRun() if args.installed and not args.sample else nullcontext() as installed:
-            if installed and installed.already_running:
-                return
-            with WindowsCollector(args, parser) as collector:
-                if installed:
-                    print(f'PMN Agent started, destination {args.display}:{args.port}', file=sys.stderr)
-                send_samples(args, collector.sample, installed.wait if installed else None)
+        with WindowsCollector(args, parser) as collector:
+            send_samples(args, collector.sample)
         return
 
     card, driver, gpu_name = intel_gpu()
@@ -368,6 +381,8 @@ if __name__ == '__main__':
     if sys.platform == 'win32':
         signal.signal(signal.SIGBREAK, stop)
     try:
+        if background_logger is not None and len(sys.argv) == 1:
+            sys.argv.append('--settings')
         main()
     except KeyboardInterrupt:
         pass
