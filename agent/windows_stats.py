@@ -283,6 +283,19 @@ def inspect_cpu_reading(rows, driver, failed, unavailable=''):
     return measured, sensor_value(cpu.get('Watts'), 0, 10000), cpu.get('TempSource') if measured else None, reason
 
 
+def inspect_vram(adapter, usage):
+    capacity = adapter.dedicated_bytes
+    used = usage.get(adapter.luid)
+    total_gib = round(capacity / GIB, 2) or None
+    if total_gib is None:
+        return {'used': None, 'total': None}, 'DXGI reports no usable dedicated capacity.'
+    if used is None:
+        return {'used': None, 'total': total_gib}, 'No unambiguous WDDM dedicated usage is available.'
+    if not 0 <= used <= capacity:
+        return {'used': None, 'total': total_gib}, 'Reported dedicated usage is outside the adapter capacity.'
+    return {'used': round(used / GIB, 2), 'total': total_gib}, ''
+
+
 def hardware_check(directory):
     from windows_profile import gpu_profile_issues, read_profile
 
@@ -296,10 +309,25 @@ def hardware_check(directory):
         rows, driver, failed, unavailable = helper.sample()
         temp, watts, source, reason = inspect_cpu_reading(rows, driver, failed, unavailable)
         readings_by_adapter(inventory, rows, messages)
+        usage = {}
+        if inventory:
+            try:
+                counters = GpuCounters()
+                try:
+                    _, usage = counters.sample()
+                finally:
+                    counters.close()
+            except OSError as error:
+                messages.append(f'GPU performance counters unavailable: {error}')
+        gpus = []
+        for adapter in inventory:
+            vram, vram_issue = inspect_vram(adapter, usage)
+            gpus.append({'name': adapter.name, 'hardware_key': adapter.hardware_key,
+                         'vram': vram, 'vram_status': vram_issue or 'Available'})
         print(json.dumps({
             'cpu': {'name': read_cpu_name(), 'temperature_c': temp, 'power_w': watts, 'sensor': source, 'status': reason or 'Available'},
             'pawnio': driver or 'Unknown', 'issues': messages,
-            'gpus': [{'name': a.name, 'hardware_key': a.hardware_key} for a in inventory],
+            'gpus': gpus,
             'slots': [{'key': row.key, 'mode': row.mode, 'pc_id': row.pc_id, 'enabled': row.enabled} for row in profile.slots],
             'sensor_readings': rows,
         }, ensure_ascii=True, indent=2))
@@ -344,7 +372,7 @@ class WindowsCollector:
             try:
                 self.counters = GpuCounters()
             except OSError as error:
-                print(f'GPU engine counters unavailable: {error}', file=sys.stderr)
+                print(f'GPU performance counters unavailable: {error}', file=sys.stderr)
         self.nvidia = nvidia_tool() if any(adapter and adapter.vendor == 0x10DE
                                            for _, _, adapter in self.slots) else None
         self.sensors = HardwareSensors(args.sensors)
@@ -380,6 +408,14 @@ class WindowsCollector:
         temp, watts, source, reason = inspect_cpu_reading(rows, driver, failed, unavailable)
         issues = []
         gpu_readings = readings_by_adapter(self.inventory, rows, issues)
+        loads, usage = self.counters.sample() if self.counters else ({}, {})
+        vram_readings = {}
+        for _, _, adapter in self.slots:
+            if adapter:
+                vram, reason_vram = inspect_vram(adapter, usage)
+                vram_readings[adapter.luid] = vram
+                if reason_vram:
+                    issues.append(f'VRAM ({adapter.name}): {reason_vram}')
         cpu_health = reason or (f'Available via {source}.' if source else 'Available.')
         health = (f'CPU temperature ({self.cpu_name}): {cpu_health}', *sorted(set(issues)))
         if health != self.previous_health:
@@ -388,7 +424,6 @@ class WindowsCollector:
                 self.health(health)
             if reason and self.args.sensors:
                 print(health[0], file=sys.stderr)
-        loads = self.counters.sample() if self.counters else {}
         nv = nvidia_samples(self.nvidia, self.inventory)
         ram = psutil.virtual_memory()
         clock = psutil.cpu_freq()
@@ -417,4 +452,7 @@ class WindowsCollector:
             for field, measured, fallback in values:
                 readings = (nvidia.get(field), measured, fallback)
                 gpu[field] = next((value for value in readings if value is not None), None)
-            yield dict(base, id=ident, name=firmware_text(name) or '?', gpu=gpu)
+            payload = dict(base, id=ident, name=firmware_text(name) or '?', gpu=gpu)
+            if adapter:
+                payload['vram'] = vram_readings[luid]
+            yield payload

@@ -14,6 +14,7 @@ import uuid
 
 VENDORS = {0x10DE: 'NVIDIA', 0x8086: 'Intel', 0x1002: 'AMD'}
 ENGINE = re.compile(r'^pid_\d+_luid_0x([0-9a-f]+)_0x([0-9a-f]+)_phys_(\d+)_eng_(\d+)_', re.I)
+ADAPTER_MEMORY = re.compile(r'luid_0x([0-9a-f]{1,8})_0x([0-9a-f]{1,8})_phys_\d+', re.I)
 DXGI_ERROR_NOT_FOUND = 0x887A0002
 DXGI_ADAPTER_FLAG_SOFTWARE = 2
 PDH_MORE_DATA = 0x800007D2
@@ -201,6 +202,17 @@ def engine_load(rows):
     return loads
 
 
+def dedicated_usage(rows):
+    readings = defaultdict(list)
+    for name, value in rows:
+        match = ADAPTER_MEMORY.fullmatch(name)
+        if match and 0 <= value < 2 ** 53 and int(value) == value:
+            high, low = match.groups()
+            readings[int(high, 16), int(low, 16)].append(int(value))
+    # DXGI inventory does not map a linked adapter's physical nodes to PC IDs.
+    return {luid: values[0] for luid, values in readings.items() if len(values) == 1}
+
+
 class GpuCounters:
     def __init__(self):
         self.pdh = ct.WinDLL('pdh.dll', winmode=0x800)
@@ -218,11 +230,14 @@ class GpuCounters:
             function.argtypes = signature
             function.restype = wt.DWORD
 
-        self.query, self.counter = handle(), handle()
+        self.query, self.engine, self.dedicated = handle(), handle(), handle()
         if self.pdh.PdhOpenQueryW(None, 0, ct.byref(self.query)) != 0:
             return
-        path = r'\GPU Engine(*)\Utilization Percentage'
-        if self.pdh.PdhAddEnglishCounterW(self.query, path, 0, ct.byref(self.counter)) != 0:
+        for path, target in ((r'\GPU Engine(*)\Utilization Percentage', self.engine),
+                             (r'\GPU Adapter Memory(*)\Dedicated Usage', self.dedicated)):
+            if self.pdh.PdhAddEnglishCounterW(self.query, path, 0, ct.byref(target)) != 0:
+                target.value = None
+        if not (self.engine or self.dedicated):
             self.close()
             return
         self.pdh.PdhCollectQueryData(self.query)
@@ -234,23 +249,27 @@ class GpuCounters:
 
     def sample(self):
         if not self.query or self.pdh.PdhCollectQueryData(self.query) != 0:
-            return {}
+            return {}, {}
+        return engine_load(self.rows(self.engine)), dedicated_usage(self.rows(self.dedicated))
+
+    def rows(self, counter):
+        if not counter:
+            return ()
         get_array = self.pdh.PdhGetFormattedCounterArrayW
         size, count = wt.DWORD(), wt.DWORD()
         fmt = 0x00000200  # PDH_FMT_DOUBLE
-        status = get_array(self.counter, fmt, ct.byref(size), ct.byref(count), None)
-        # A process can start using a GPU engine between the size and data calls.
+        status = get_array(counter, fmt, ct.byref(size), ct.byref(count), None)
+        # Counter instances can change between the size and data calls.
         for _ in range(3):
             if status != PDH_MORE_DATA or not size.value:
-                return {}
+                return ()
             buffer = ct.create_string_buffer(size.value)
-            status = get_array(self.counter, fmt, ct.byref(size), ct.byref(count), buffer)
+            status = get_array(counter, fmt, ct.byref(size), ct.byref(count), buffer)
             if status == 0:
                 items = ct.cast(buffer, ct.POINTER(FormattedItem))
-                return engine_load((items[i].name, items[i].reading.data.value)
-                                   for i in range(count.value)
-                                   if items[i].name and items[i].reading.status in (0, 1))
-        return {}
+                return [(items[i].name, items[i].reading.data.value) for i in range(count.value)
+                        if items[i].name and items[i].reading.status in (0, 1)]
+        return ()
 
 
 def sensor_value(value, minimum, maximum):
