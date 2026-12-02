@@ -74,7 +74,9 @@ For multiple GPUs, use `--gpu-map 0000:00:02.0=0,0000:01:00.0=2` with the addres
 
 AMD and Intel sensors use readable kernel interfaces. NVIDIA data uses `nvidia-smi` if the driver provides it. Install `pciutils` for readable PCI device names. Unavailable readings appear as dashes on the display.
 
-The Debian agent reports VRAM used and total in GiB for each selected GPU when AMDGPU or `nvidia-smi` exposes both counters. GPUs without readable VRAM counters, including integrated Intel GPUs using system RAM, send `"vram":null`.
+The Debian agent reports VRAM used and total in GiB for each selected GPU when AMDGPU or `nvidia-smi` exposes both counters. On an AMD APU, the AMDGPU VRAM counters describe the BIOS-reserved RAM region. The separate GTT counters cover GPU-accessible system RAM. [Linux AMDGPU memory domains](https://github.com/torvalds/linux/blob/v6.12/include/uapi/drm/amdgpu_drm.h)
+
+Intel integrated GPUs using `i915` can report reclaimable GPU buffers when the driver's debug counter is readable. The **VRAM** tile shows a single value with the **Shared · reclaimable** label. [Linux i915 debug counters](https://github.com/torvalds/linux/blob/v6.12/drivers/gpu/drm/i915/i915_debugfs.c)
 
 ## Start the Debian agent at boot
 
@@ -93,6 +95,17 @@ sudo systemctl enable --now pc-stats-agent.service
 The system service starts before login and restarts after failures. It runs with a dynamic, unprivileged user, which needs read access to the agent script and its parent directories. Power and GPU performance counters that require additional privileges appear as unavailable. Check the service with `systemctl status pc-stats-agent.service` or `journalctl -u pc-stats-agent.service`.
 
 Set `PC_STATS_GPU_SLOTS` in `/etc/pc-stats-agent.conf` to persist a GPU map. Updating an existing installation preserves its `PC_STATS_ID` when the map is empty.
+
+### Intel integrated GPU buffers
+
+For an integrated `i915` adapter, expose its counter to the unprivileged agent with a read-only systemd drop-in. Find the card number under `/sys/class/drm` and check its `device` link against the PCI address from `--list-gpus`. The following example is for `card0`. Use the same card number in both paths and add a separate binding for each adapter you monitor.
+
+```ini
+[Service]
+BindReadOnlyPaths=-/sys/kernel/debug/dri/0/i915_gem_objects:/run/pmn-i915/card0
+```
+
+Add it with `sudo systemctl edit pc-stats-agent.service`, then run `sudo systemctl restart pc-stats-agent.service`. The metric appears when the kernel exposes the counter in a supported format.
 
 ### Automatic IDs and delivery confirmation
 
@@ -117,6 +130,6 @@ Download the [Windows 11 x64 installer](https://github.com/MaarekXL/PMN-Manager/
 
 The agent sends one compact JSON object per datagram to the display on UDP port `42100`. The minimum envelope is `{"v":1,"id":0,"name":"debian13"}`. Metrics can be omitted or set to `null` when unavailable. The agent's `--sample` output shows the complete schema and the values available on that PC. Temperatures use Celsius, power uses watts, frequencies use MHz, capacities use GiB, and network rates use MB/s. The firmware accepts datagrams below 1024 bytes.
 
-Agents with graphics memory measurements can include `"vram":{"used":7.2,"total":12}` in GiB. The Windows agent reports dedicated usage and capacity per GPU when Windows provides them. The VRAM panel shows dashes when those fields are unavailable. The clock field accepts `HH:MM` or `HH:MM:SS` in 24-hour format.
+Agents can report dedicated GPU memory as `"vram":{"used":7.2,"total":12}` in GiB. Windows 1.3.3 already reports these values per GPU when available. The Debian agent can send `"gpu":{"reclaimable_mib":593.8}` for the integrated Intel buffer counter. The VRAM panel shows dashes when neither measurement is available. The clock field accepts `HH:MM` or `HH:MM:SS` in 24-hour format.
 
 The first active sender retains its ID for ten seconds after its most recent accepted packet. The **PCs** page reports competing senders. Windows 1.x and Debian agents with fixed IDs can continue sending UDP v1. The [reservation protocol](agent/TELEMETRY-LEASES.md) adds signed discovery and acknowledgements on the same port.

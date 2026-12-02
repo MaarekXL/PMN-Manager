@@ -14,6 +14,7 @@ LV_FONT_DECLARE(pmn_wordmark)
 LV_FONT_DECLARE(pmn_processor)
 LV_FONT_DECLARE(pmn_heading)
 LV_FONT_DECLARE(pmn_body)
+LV_FONT_DECLARE(pmn_compact)
 LV_FONT_DECLARE(pmn_temperature)
 LV_FONT_DECLARE(pmn_load)
 LV_FONT_DECLARE(pmn_clock)
@@ -74,6 +75,7 @@ struct Processor {
 Processor cpu, gpu;
 Gauge ram, vram, disk;
 lv_obj_t *storageCapacity, *downloadLabel, *uploadLabel, *clockLabel, *addressLabel, *statusLabel;
+lv_obj_t *graphicsMemoryNote;
 lv_obj_t *batteryIconLabel, *batteryPercentLabel, *noBatteryIndicator, *acLabel, *setupCard, *setupHelp;
 lv_obj_t *weatherIconObject, *weatherTemperature, *weatherCity, *weatherStatus;
 WeatherIcon displayedWeatherIcon = WeatherIcon::None;
@@ -236,13 +238,12 @@ lv_obj_t *tile(lv_obj_t *screen, int x, const char *title, uint32_t accent)
     auto *card = panel(screen, x, 312, 190, 149, kPanel, kOutline);
     auto *bullet = flat(card, 12, 17, 9, 9, accent);
     lv_obj_set_style_radius(bullet, LV_RADIUS_CIRCLE, 0);
-    label(card, 29, 13, title, &pmn_heading);
+    label(card, 29, 16, title, &pmn_heading);
     return card;
 }
 
-Gauge addCapacity(lv_obj_t *screen, int x, const char *title, uint32_t accent)
+Gauge addCapacity(lv_obj_t *card, uint32_t accent)
 {
-    auto *card = tile(screen, x, title, accent);
     return {label(card, 12, 50, "--", &pmn_readout, kText, kTileTextWidth), bar(card, 12, 109, 164, accent)};
 }
 
@@ -254,7 +255,7 @@ void setProcessorName(lv_obj_t *object, const char *name)
     lv_point_t size;
     lv_text_get_size(&size, text, &pmn_body, 0, kProcessorNameLineSpace, kProcessorNameWidth, LV_TEXT_FLAG_NONE);
     const bool compact = size.y > kProcessorNameHeight;
-    lv_obj_set_style_text_font(object, compact ? &lv_font_montserrat_14 : &pmn_body, 0);
+    lv_obj_set_style_text_font(object, compact ? &pmn_compact : &pmn_body, 0);
     lv_obj_set_style_text_line_space(object, compact ? -2 : kProcessorNameLineSpace, 0);
     lv_label_set_text(object, text);
 }
@@ -307,6 +308,24 @@ void setCapacity(const Gauge &gauge, float used, float total, lv_obj_t *details 
     }
     const int level = static_cast<int>(std::round(percent));
     if (lv_bar_get_value(gauge.bar) != level) lv_bar_set_value(gauge.bar, level, LV_ANIM_OFF);
+}
+
+void setGraphicsMemory(const Sample &sample)
+{
+    const bool showBuffers = sample.gpuReclaimableMiB >= 0 && (sample.vramUsed < 0 || sample.vramTotal <= 0);
+    setHidden(graphicsMemoryNote, !showBuffers);
+    setHidden(vram.bar, showBuffers);
+    if (!showBuffers) {
+        setCapacity(vram, sample.vramUsed, sample.vramTotal);
+        return;
+    }
+
+    if (lv_obj_get_style_text_font(vram.label, LV_PART_MAIN) != &pmn_readout) {
+        lv_obj_set_style_text_font(vram.label, &pmn_readout, 0);
+        lv_obj_set_height(vram.label, lv_font_get_line_height(&pmn_readout));
+    }
+    if (sample.gpuReclaimableMiB < 1024) formatted(vram.label, "%.0f MiB", sample.gpuReclaimableMiB);
+    else formatted(vram.label, "%.1f GiB", sample.gpuReclaimableMiB / 1024);
 }
 
 void setRate(lv_obj_t *object, float rate)
@@ -469,15 +488,17 @@ void createDashboard()
 
     auto *mark = lv_image_create(screen);
     lv_image_set_src(mark, &kPmnMark);
-    lv_obj_set_pos(mark, 69, 4);
-    label(screen, 131, 18, "PMN", &pmn_wordmark);
+    constexpr int markGap = 14;
+    const int brandX = (266 - kPmnMarkWidth - markGap - textWidth("PMN", &pmn_wordmark)) / 2;
+    lv_obj_set_pos(mark, brandX, 4);
+    label(screen, brandX + kPmnMarkWidth + markGap, (58 - lv_font_get_line_height(&pmn_wordmark)) / 2, "PMN", &pmn_wordmark);
     flat(screen, 266, 9, 1, 40, kOutline);
     clockLabel = label(screen, 303, 6, "--:--", &pmn_clock, kText, 194, LV_TEXT_ALIGN_CENTER);
     addressLabel = label(screen, 303, 32, "--", &pmn_readout, kMuted, 194, LV_TEXT_ALIGN_CENTER);
     flat(screen, 533, 9, 1, 40, kOutline);
     statusLabel = label(screen, 609, 20, "OFFLINE", &pmn_heading, kRed, 114, LV_TEXT_ALIGN_CENTER);
     batteryIconLabel = label(screen, 662, 15, "", &lv_font_montserrat_24, kCyan);
-    batteryPercentLabel = label(screen, 694, 20, "", &pmn_readout, kText, 59, LV_TEXT_ALIGN_CENTER);
+    batteryPercentLabel = label(screen, 692, 20, "", &pmn_readout, kText, 64, LV_TEXT_ALIGN_CENTER);
     noBatteryIndicator = flat(screen, 700, 14, 33, 31, kBackground);
     lv_obj_add_event_cb(noBatteryIndicator, drawNoBattery, LV_EVENT_DRAW_MAIN_END, nullptr);
     setHidden(noBatteryIndicator, true);
@@ -501,8 +522,11 @@ void createDashboard()
     weatherTemperature = label(weather, 10, 144, "", &pmn_temperature, kText, 254, LV_TEXT_ALIGN_CENTER);
     weatherCity = label(weather, 10, 197, "", &pmn_body, kText, 254, LV_TEXT_ALIGN_CENTER);
     weatherStatus = label(weather, 12, 109, "Set city in Weather", &pmn_body, kMuted, 250, LV_TEXT_ALIGN_CENTER);
-    ram = addCapacity(screen, 8, "RAM", kRed);
-    vram = addCapacity(screen, 206, "VRAM", kCyan);
+    ram = addCapacity(tile(screen, 8, "RAM", kRed), kRed);
+    auto *graphicsMemory = tile(screen, 206, "VRAM", kCyan);
+    vram = addCapacity(graphicsMemory, kCyan);
+    graphicsMemoryNote = label(graphicsMemory, 12, 83, "Shared · reclaimable", &pmn_compact, kMuted, kTileTextWidth);
+    setHidden(graphicsMemoryNote, true);
     auto *storage = tile(screen, 404, "STORAGE", kRed);
     disk = {label(storage, 12, 44, "--%", &pmn_readout, kText, 164), bar(storage, 12, 109, 164, kRed)};
     storageCapacity = label(storage, 12, 77, "--", &pmn_body, kMuted, kTileTextWidth);
@@ -610,7 +634,7 @@ void updateDashboard(unsigned id, const Sample *sample, bool online, const char 
     setProcessor(cpu, data.cpu, data.cpuLoad, data.cpuTemp, fresh);
     setProcessor(gpu, data.gpu, data.gpuLoad, data.gpuTemp, fresh);
     setCapacity(ram, data.ramUsed, data.ramTotal);
-    setCapacity(vram, data.vramUsed, data.vramTotal);
+    setGraphicsMemory(data);
     setCapacity(disk, data.diskUsed, data.diskTotal, storageCapacity);
     setRate(downloadLabel, data.download);
     setRate(uploadLabel, data.upload);

@@ -119,6 +119,7 @@ bool decodePacket(const char *packet, size_t size, unsigned &id, Sample &sample,
     sample.gpuTemp = readNumber(gpu["temp"], -99, 150, -999);
     sample.gpuMhz = readNumber(gpu["mhz"], 0, 20'000);
     sample.gpuWatts = readNumber(gpu["watts"], 0, 10'000);
+    sample.gpuReclaimableMiB = readNumber(gpu["reclaimable_mib"], 0, 16'777'216);
     constexpr float maxGiB = 16'777'216;
     sample.ramUsed = readNumber(ram["used"], 0, maxGiB);
     sample.ramTotal = readNumber(ram["total"], 0, maxGiB);

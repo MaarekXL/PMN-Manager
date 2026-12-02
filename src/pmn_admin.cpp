@@ -37,15 +37,19 @@ char sessionToken[33] = {};
 char actionToken[33] = {};
 uint32_t lastSessionUse = 0;
 
+extern const char portalFontStart[] asm("_binary_unbounded_portal_woff2_start");
+extern const char portalFontEnd[] asm("_binary_unbounded_portal_woff2_end");
+
 constexpr char kPageStart[] PROGMEM = R"HTML(<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>PMN-Manager Administration</title>
 <style>
-:root{color-scheme:dark;--bg:#060a18;--card:#0d1530;--ink:#edeff3;--muted:#9aa3b8;--line:#364060;--red:#e5112e;--cyan:#22e5ea;--warn:#ff7587;font:16px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+@font-face{font-family:Unbounded;src:url('/fonts/unbounded.woff2') format('woff2');font-style:normal;font-weight:300 700;font-display:swap}
+:root{color-scheme:dark;--bg:#060a18;--card:#0d1530;--ink:#edeff3;--muted:#9aa3b8;--line:#364060;--red:#e5112e;--cyan:#22e5ea;--warn:#ff7587;font:400 14px/1.65 Unbounded,system-ui,sans-serif;background:var(--bg);color:var(--ink)}
 *{box-sizing:border-box}main{max-width:49rem;margin:auto;padding:2rem 1rem 3rem}.head{border-bottom:2px solid;border-image:linear-gradient(90deg,var(--red),var(--cyan)) 1;padding-bottom:.85rem}
-h1{font-size:clamp(1.7rem,6vw,2.4rem);line-height:1.15;margin:0}h2{font-size:1.3rem;margin:0 0 .65rem}h3{font-size:1rem;margin:0}p{margin:.45rem 0;color:var(--muted)}
+h1{font-size:clamp(1.4rem,5.5vw,2.25rem);font-weight:600;line-height:1.15;margin:0}h2{font-size:1.25rem;font-weight:600;margin:0 0 .65rem}h3{font-size:1rem;font-weight:550;margin:0}p{margin:.45rem 0;color:var(--muted)}
 a{color:var(--cyan)}nav,.host{display:flex;flex-wrap:wrap;gap:.45rem;align-items:center}nav{padding:.75rem 0}nav a,nav button{display:inline-block;padding:.45rem .7rem}nav form,.host form{margin-left:auto}
 section,.notice{margin:1rem 0;padding:1rem;background:var(--card);border:1px solid var(--line);border-radius:.5rem}.notice{border-left:3px solid var(--cyan)}.warn{color:var(--warn);border-left-color:var(--warn)}
-dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:.75rem;margin:.75rem 0}dt{font-size:.875rem;color:var(--muted)}dd{margin:0;overflow-wrap:anywhere}.host{padding:.65rem 0;border-top:1px solid var(--line)}.host p{margin:0}.online{color:var(--cyan)}.offline{color:var(--warn)}
+dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));gap:.75rem;margin:.75rem 0}dt{font-size:.875rem;color:var(--muted)}dd{margin:0;overflow-wrap:anywhere}.host{padding:.65rem 0;border-top:1px solid var(--line);overflow-wrap:anywhere}.host p{margin:0}.online{color:var(--cyan)}.offline{color:var(--warn)}code{font:inherit;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 label{display:block;margin:.75rem 0}input,select,button{font:inherit;border:1px solid var(--line);border-radius:.35rem;padding:.5rem .65rem;background:var(--bg);color:var(--ink)}input,select{display:block;width:100%;margin-top:.25rem}button{color:var(--cyan);cursor:pointer}button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}.login{max-width:26rem;margin:2rem auto}
 </style></head><body><main><header class="head"><h1>PMN-Manager</h1></header>)HTML";
 
@@ -582,6 +586,11 @@ void configureAdmin(WebServer &server, const AdminContext &context)
     }
     const char *headers[] = {"Cookie"};
     web->collectHeaders(headers, 1);
+    web->on("/fonts/unbounded.woff2", HTTP_GET, [] {
+        web->sendHeader("Cache-Control", "public, max-age=86400");
+        web->sendHeader("X-Content-Type-Options", "nosniff");
+        web->send_P(200, "font/woff2", portalFontStart, portalFontEnd - portalFontStart);
+    });
     web->on("/", HTTP_GET, showOverview);
     web->on("/login", HTTP_GET, [] {
         if (signedIn()) redirect("/");

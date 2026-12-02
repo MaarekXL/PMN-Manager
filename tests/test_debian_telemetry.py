@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'agent'))
 
-from pc_stats_agent import GIB, LinuxGpu, LinuxTelemetry, discover_gpus, gpu_plan
+from pc_stats_agent import GIB, LinuxGpu, LinuxTelemetry, discover_gpus, gpu_plan, intel_reclaimable_mib
 from pmn_lease import AUTO_ID, LeaseClient, client_id
 
 
@@ -74,6 +74,25 @@ class DebianTelemetryTest(unittest.TestCase):
                 self.assertEqual(samples[2]['gpu']['temp'], 52)
                 command.assert_called_once()
                 self.assertIn('memory.used,memory.total', command.call_args.args[0][1])
+
+    def test_i915_buffer_counter_requires_an_integrated_memory_region(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            device = root / '0000:00:02.0'
+            card = device / 'drm' / 'card2'
+            gpu = LinuxGpu(device, card, '0x8086', 'i915', 'Iris Xe')
+            service = root / 'service'
+            service.mkdir()
+            debug = root / 'debug' / device.name
+            debug.mkdir(parents=True)
+            counter = service / card.name
+            fixture = '1053 shrinkable [0 free] objects, 622628864 bytes\nsystem: total:0x03d5692000 bytes\n'
+            counter.write_text(fixture + 'stolen-local: total:0x0003c00000 bytes\n')
+            self.assertIsNone(intel_reclaimable_mib(gpu, service, debug.parent))
+            (debug / 'i915_gem_objects').write_text(fixture + 'stolen-system: total:0x0003c00000 bytes\n')
+            self.assertEqual(intel_reclaimable_mib(gpu, service, debug.parent), 593.79)
+            counter.write_text('0 shrinkable [0 free] objects, 0 bytes\nstolen-system: total:0x03c00000 bytes\n')
+            self.assertEqual(intel_reclaimable_mib(gpu, service, debug.parent), 0)
 
     def test_signed_wire_and_ack(self):
         key = b'1234567890abcdef1234567890abcdef'

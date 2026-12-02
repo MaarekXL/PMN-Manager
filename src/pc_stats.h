@@ -28,6 +28,7 @@ struct Sample {
     float ramTotal = -1;
     float vramUsed = -1;
     float vramTotal = -1;
+    float gpuReclaimableMiB = -1;
     float diskUsed = -1;
     float diskTotal = -1;
     float download = -1;

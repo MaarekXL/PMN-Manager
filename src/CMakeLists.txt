@@ -7,6 +7,7 @@ idf_component_register(SRCS
     "telemetry_auth.cpp"
     "weather_service.cpp"
     "fonts/pmn_body.c"
+    "fonts/pmn_compact.c"
     "fonts/pmn_clock.c"
     "fonts/pmn_heading.c"
     "fonts/pmn_load.c"
@@ -14,4 +15,5 @@ idf_component_register(SRCS
     "fonts/pmn_readout.c"
     "fonts/pmn_temperature.c"
     "fonts/pmn_wordmark.c"
+    EMBED_FILES "fonts/unbounded_portal.woff2"
 )

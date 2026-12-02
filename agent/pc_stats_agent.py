@@ -26,6 +26,7 @@ import psutil
 from pmn_lease import AUTO_ID, AUTOMATIC_SLOTS, client_id, read_key, send_managed
 
 GIB = 1024**3
+MIB = 1024**2
 
 
 def read_file(path):
@@ -325,6 +326,19 @@ def vram_usage(used, total, units_per_gib):
     return {'used': number(used / units_per_gib), 'total': total_gib} if total_gib else None
 
 
+def intel_reclaimable_mib(gpu, service_counters=Path('/run/pmn-i915'), debugfs=Path('/sys/kernel/debug/dri')):
+    if gpu.vendor != '0x8086' or gpu.driver != 'i915' or gpu.card is None:
+        return None
+    for path in (service_counters / gpu.card.name, debugfs / gpu.device.name / 'i915_gem_objects'):
+        lines = read_file(path).splitlines()
+        if not lines or not any(line.startswith('stolen-system:') for line in lines[1:]):
+            continue
+        match = re.fullmatch(r'\d+ shrinkable \[\d+ free\] objects, (\d+) bytes', lines[0])
+        if match:
+            return number(int(match[1]) / MIB)
+    return None
+
+
 def gpu_nvidia_metrics(tool):
     query = 'pci.bus_id,name,utilization.gpu,temperature.gpu,clocks.current.graphics,power.draw,memory.used,memory.total'
     rows = csv.reader(command_output([tool, f'--query-gpu={query}', '--format=csv,noheader,nounits'], 1.5).splitlines())
@@ -369,8 +383,12 @@ def gpu_metrics(gpu, activity):
     vram = None
     if gpu.driver == 'amdgpu':
         vram = vram_usage(read_file(device / 'mem_info_vram_used'), read_file(device / 'mem_info_vram_total'), GIB)
-    return {'name': gpu.name, 'load': load, 'temp': metric((chip / 'temp1_input' for chip in hwmon), 1000),
-            'mhz': mhz, 'watts': watts, 'vram': vram}
+    metrics = {'name': gpu.name, 'load': load, 'temp': metric((chip / 'temp1_input' for chip in hwmon), 1000),
+               'mhz': mhz, 'watts': watts, 'vram': vram}
+    reclaimable = intel_reclaimable_mib(gpu)
+    if reclaimable is not None:
+        metrics['reclaimable_mib'] = reclaimable
+    return metrics
 
 
 class LinuxTelemetry:
