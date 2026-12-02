@@ -74,6 +74,8 @@ For multiple GPUs, use `--gpu-map 0000:00:02.0=0,0000:01:00.0=2` with the addres
 
 AMD and Intel sensors use readable kernel interfaces. NVIDIA data uses `nvidia-smi` if the driver provides it. Install `pciutils` for readable PCI device names. Unavailable readings appear as dashes on the display.
 
+The Debian agent reports VRAM used and total in GiB for each selected GPU when AMDGPU or `nvidia-smi` exposes both counters. GPUs without readable VRAM counters, including integrated Intel GPUs using system RAM, send `"vram":null`.
+
 ## Start the Debian agent at boot
 
 Install the agent and its service definition from this directory. Set `PC_STATS_DISPLAY` in `/etc/pc-stats-agent.conf` to the address shown on your display, then enable the service when your display is running PMN-Manager.

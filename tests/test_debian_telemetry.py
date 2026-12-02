@@ -4,11 +4,13 @@ import socket
 import sys
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'agent'))
 
-from pc_stats_agent import discover_gpus, gpu_plan
+from pc_stats_agent import GIB, LinuxGpu, LinuxTelemetry, discover_gpus, gpu_plan
 from pmn_lease import AUTO_ID, LeaseClient, client_id
 
 
@@ -41,6 +43,37 @@ class DebianTelemetryTest(unittest.TestCase):
             gpu_plan(automatic + ',system=1')
         with self.assertRaisesRegex(ValueError, 'PC1 to PC7 have room for seven assignments'):
             gpu_plan(automatic + ',system=auto')
+
+    def test_vram_is_reported_at_the_root_for_each_gpu(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            amd = root / '0000:01:00.0'
+            amd.mkdir()
+            (amd / 'mem_info_vram_used').write_text('0\n')
+            (amd / 'mem_info_vram_total').write_text(f'{8 * GIB}\n')
+            (amd / 'mem_info_gtt_total').write_text(f'{32 * GIB}\n')
+            models = {
+                amd.name: LinuxGpu(amd, None, '0x1002', 'amdgpu', 'Radeon'),
+                '0000:02:00.0': LinuxGpu(root / '0000:02:00.0', None, '0x10de', 'nvidia', 'GeForce'),
+                '0000:03:00.0': LinuxGpu(root / '0000:03:00.0', None, '0x10de', 'nvidia', 'GeForce'),
+                '0000:00:02.0': LinuxGpu(root / '0000:00:02.0', None, '0x8086', 'i915', 'Iris Xe'),
+            }
+            assignments = {address: index for index, address in enumerate(models)}
+            rows = ('00000000:03:00.0, GeForce B, 10, 52, 2200, 20, [N/A], 8192\n'
+                    '00000000:02:00.0, GeForce A, 20, 54, 2300, 40, 1536, 12288\n')
+            args = SimpleNamespace(single_gpu=False, name='debian')
+            with (patch('pc_stats_agent.Collector') as collector,
+                  patch('pc_stats_agent.shutil.which', return_value='/usr/bin/nvidia-smi'),
+                  patch('pc_stats_agent.command_output', return_value=rows) as command):
+                collector.return_value.sample.return_value = {'v': 1, 'cpu': {'name': 'CPU', 'watts': None}}
+                telemetry = LinuxTelemetry(args, models, assignments, key=None)
+                samples = [sample for _, sample in telemetry.samples()]
+                self.assertEqual([sample['vram'] for sample in samples],
+                                 [{'used': 0, 'total': 8}, {'used': 1.5, 'total': 12}, None, None])
+                self.assertTrue(all('vram' not in sample['gpu'] for sample in samples))
+                self.assertEqual(samples[2]['gpu']['temp'], 52)
+                command.assert_called_once()
+                self.assertIn('memory.used,memory.total', command.call_args.args[0][1])
 
     def test_signed_wire_and_ack(self):
         key = b'1234567890abcdef1234567890abcdef'
