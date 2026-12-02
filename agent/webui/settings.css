@@ -99,7 +99,10 @@ main { min-width: 0; background: radial-gradient(560px 305px at 104% -4%, #29152
 .adapter h3 { margin-top: 11px; font-size: 19px; line-height: 1.25; overflow-wrap: anywhere; }
 .adapter-details { display: flex; gap: 10px; margin: 4px 0 10px; color: var(--muted); font-size: 12px; }
 .adapter-details > span:first-child { color: var(--gpu); }
-.adapter-controls { display: flex; align-items: center; justify-content: space-between; gap: 7px; min-height: 46px; border-top: 1px solid var(--line); font-size: 13px; }
+.adapter-controls { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 7px; min-height: 46px; padding-block: 6px; border-top: 1px solid var(--line); font-size: 13px; }
+.lease-readout { padding-bottom: 10px; color: var(--muted); font-size: 13px; }
+.lease-readout[data-tone="active"] { color: #8af0dd; }
+.lease-readout[data-tone="error"] { color: #ff9aab; }
 .pc-id, .adapter-switch, .check { display: inline-flex; gap: 7px; align-items: center; }
 .pc-id select { min-width: 57px; padding: 3px 6px; border: 1px solid #304463; border-radius: 6px; color: var(--text); background: #111f3a; }
 .id-readout b { margin-left: 4px; }

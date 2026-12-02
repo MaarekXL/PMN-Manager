@@ -16,9 +16,13 @@ from microsoft_webui import Renderer
 from PIL import Image, ImageDraw, ImageOps
 import pystray
 
+from pmn_lease import AUTO_ID, AUTOMATIC_SLOTS
 from windows_gpu import VENDORS
 from windows_install import InstalledRun, install_dir, set_starts_at_signin, starts_at_signin
-from windows_profile import Profile, adapter_map, collector_plan, read_profile, reconcile, write_profile
+from windows_pairing import protect_key, unprotect_key
+from windows_profile import (Profile, adapter_map, collector_plan, read_lease_history, read_profile, reconcile,
+                             write_lease_history, write_profile)
+from windows_sender import adapter_client, send_windows_batches
 from windows_stats import WindowsCollector, inventory_or_empty
 
 
@@ -27,6 +31,10 @@ MUTED = '#9aa3b8'
 CYAN = '#22e5ea'
 RED = '#ff5f73'
 PAGES = ('overview', 'settings', 'diagnostics')
+LEASE_LABELS = {
+    'ok': 'Confirmed', 'unconfirmed': 'Unconfirmed', 'stale': 'Unconfirmed',
+    'busy': 'Slot occupied', 'full': 'Automatic pool full', 'pairing': 'Pairing required',
+}
 
 
 def tray_image(color):
@@ -123,10 +131,15 @@ class Desktop:
         self.retry_at = None
         self.load_error = ''
         self.warning = ''
+        self.lease_results = {}
+        self.lease_checked = 0
+        self.occupied = None
         settings_exist = (self.directory / 'settings.json').is_file()
         try:
             self.saved, provision = read_profile(self.directory, self.inventory)
-            if provision or (not settings_exist and (self.directory / 'agent.ini').is_file()):
+            identified = self.saved.with_identity()
+            if provision or identified != self.saved or (not settings_exist and (self.directory / 'agent.ini').is_file()):
+                self.saved = identified
                 self.store(self.saved)
                 if provision:
                     provision.unlink()
@@ -135,6 +148,7 @@ class Desktop:
             self.saved = reconcile(Profile(), self.inventory, enable_new=True)
             print(self.load_error, file=sys.stderr)
 
+        self.lease_history = read_lease_history(self.directory, self.saved.endpoint)
         self.status = 'Starting'
         self.tone = 'neutral'
         self.tray = pystray.Icon('PMNManagerAgent', tray_image(MUTED), 'PMN Manager', menu=pystray.Menu(
@@ -185,14 +199,29 @@ class Desktop:
             if not isinstance(key, str) or key not in slots or key in seen:
                 raise ValueError('The hardware list changed. Discard these edits and rescan.')
             seen.add(key)
-            slots[key] = replace(slots[key], pc_id=item.get('pc_id'), enabled=item['enabled'])
-        proposed = replace(self.saved, **text, sensors=data['sensors'], slots=tuple(slots.values()))
+            slots[key] = replace(slots[key], pc_id=item.get('pc_id'), enabled=item['enabled'],
+                                 mode=item.get('mode', slots[key].mode))
+        proposed = replace(self.saved, **text, sensors=data['sensors'], slots=tuple(slots.values())).with_identity()
         if proposed.storage != 'all' and not Path(proposed.storage).exists():
             raise ValueError('The selected storage path is not available.')
+        key = data.get('pairingKey', '')
+        forget = data.get('forgetPairing', False)
+        if not isinstance(key, str) or type(forget) is not bool or (key and forget):
+            raise ValueError('Choose either a replacement key or removal of the saved key.')
+        if key and not proposed.display:
+            raise ValueError('Set the display address before storing its pairing key.')
+        changed_endpoint = proposed.endpoint != self.saved.endpoint
+        if forget or changed_endpoint:
+            proposed = replace(proposed, pairing_blob='')
+        if key:
+            proposed = replace(proposed, pairing_blob=protect_key(key.strip()))
         self.store(proposed)
         self.saved = proposed
+        if changed_endpoint:
+            self.lease_history = read_lease_history(self.directory, proposed.endpoint)
         self.load_error = ''
-        self.warning = ''
+        self.warning = ('The display changed. Enter its pairing key for automatic IDs.'
+                        if changed_endpoint and not key and any(row.mode == 'automatic' for row in proposed.slots) else '')
         try:
             if data['autostart'] != starts_at_signin():
                 set_starts_at_signin(data['autostart'])
@@ -227,6 +256,9 @@ class Desktop:
         self.last_sent = None
         self.last_error = ''
         self.retry_at = None
+        self.lease_results = {}
+        self.lease_checked = 0
+        self.occupied = None
         self.stop_worker.set()
         self.pending = True
 
@@ -245,19 +277,32 @@ class Desktop:
         else:
             self.set_status('Starting', 'neutral')
             self.stop_worker = threading.Event()
+            identity = self.saved.installation_id
+            key = None
+            managed = any(row[0] == AUTO_ID for row in slots)
+            if managed and self.saved.pairing_blob:
+                try:
+                    key = unprotect_key(self.saved.pairing_blob)
+                except ValueError as error:
+                    self.warning = str(error)
             self.worker = threading.Thread(target=self.run_worker,
-                                           args=(args, slots, self.inventory, self.stop_worker, self.generation),
+                                           args=(args, slots, self.inventory, self.stop_worker, self.generation,
+                                                 managed, identity, key),
                                            daemon=True)
             self.worker.start()
 
-    def run_worker(self, args, slots, inventory, stop, generation):
+    def run_worker(self, args, slots, inventory, stop, generation, managed, identity, key):
         def report(error):
             self.events.put(('report', (generation, error, False)))
 
         try:
             with WindowsCollector(args, inventory=inventory, slots=slots) as collector:
-                print(f'Telemetry started, {args.display}:{args.port}, PC IDs {[row[0] for row in slots]}', file=sys.stderr)
-                self.send_samples(args, collector.sample, stop.wait, report)
+                print(f'Telemetry started, {args.display}:{args.port}', file=sys.stderr)
+                if managed:
+                    send_windows_batches(args, collector.sample, slots, identity, key, stop,
+                                         lambda result: self.events.put(('leases', (generation, result))))
+                else:
+                    self.send_samples(args, collector.sample, stop.wait, report)
         except Exception as error:
             print(f'Telemetry failed: {error}', file=sys.stderr)
             self.events.put(('report', (generation, error, True)))
@@ -270,10 +315,42 @@ class Desktop:
         if error:
             self.set_status('Telemetry error', 'error')
             if worker_stopped:
+                self.lease_results = {}
+                self.occupied = None
                 self.retry_at = time.monotonic() + 10
         else:
             self.last_sent = time.strftime('%H:%M:%S')
             self.set_status('Sending', 'active')
+
+    def update_leases(self, generation, result):
+        if generation != self.generation:
+            return
+        self.lease_results = result.automatic
+        self.lease_checked = time.monotonic()
+        self.occupied = result.occupied
+        self.last_error = result.error
+        if result.sent:
+            self.last_sent = time.strftime('%H:%M:%S')
+        confirmed = {client: ident for client, (status, ident) in result.automatic.items() if status == 'ok'}
+        if any(self.lease_history.get(client) != ident for client, ident in confirmed.items()):
+            self.lease_history.update(confirmed)
+            try:
+                write_lease_history(self.directory, self.saved.endpoint, self.lease_history)
+            except OSError:
+                print('Could not save the last confirmed PC IDs.', file=sys.stderr)
+        failures = {status for status, _ in result.automatic.values()} - {'ok'}
+        if result.fixed_sent:
+            self.set_status('Sending', 'active')
+        elif not failures:
+            self.set_status('Confirmed', 'active')
+        elif confirmed:
+            self.set_status('Partially confirmed', 'neutral')
+        else:
+            code = next((item for item in ('pairing', 'full', 'busy') if item in failures), 'unconfirmed')
+            self.set_status(LEASE_LABELS[code], 'error')
+
+    def current_results(self):
+        return self.lease_results if time.monotonic() - self.lease_checked < min(self.saved.interval + 1, 10) else {}
 
     def set_status(self, text, tone):
         if (self.status, self.tone) == (text, tone):
@@ -284,6 +361,7 @@ class Desktop:
 
     def cards(self):
         known = adapter_map(self.inventory)
+        results = self.current_results()
         cards = []
         for row in self.saved.slots:
             adapter = known.get(row.key)
@@ -293,11 +371,24 @@ class Desktop:
                 availability = 'System only'
             else:
                 availability = 'Detected' if adapter else 'Unavailable'
+            active = bool(adapter or row.key == 'system')
+            lease_status, lease_id, history = '', None, None
+            if row.mode == 'automatic':
+                client = adapter_client(self.saved.installation_id, row.key)
+                default = 'unconfirmed' if self.saved.pairing_blob else 'pairing'
+                code, ident = results.get(client, (default, -1))
+                lease_status = ('Disabled' if not row.enabled else 'Unavailable' if not active else
+                                'Paused' if self.saved.paused else 'Setup required' if not self.saved.display else LEASE_LABELS[code])
+                if lease_status == 'Confirmed':
+                    lease_id = ident
+                history = self.lease_history.get(client)
             cards.append({
                 'key': row.key, 'name': row.name, 'vendor': vendor.lower(), 'vendorLabel': vendor,
-                'location': location, 'availability': availability, 'present': bool(adapter or row.key == 'system'),
-                'idLabel': '—' if row.pc_id is None else str(row.pc_id),
+                'location': location, 'availability': availability, 'present': active,
+                'idLabel': ('Automatic' if row.mode == 'automatic' else
+                            '—' if row.pc_id is None else str(row.pc_id)),
                 'sendLabel': 'Enabled' if row.enabled else 'Disabled',
+                'leaseStatus': lease_status, 'assignedId': lease_id, 'lastAssignedId': history,
             })
         for adapter in self.inventory:
             if adapter.hardware_key not in known:
@@ -311,12 +402,20 @@ class Desktop:
     def state(self):
         _, slots = collector_plan(self.saved, self.inventory)
         destination = f'{self.saved.display}:{self.saved.port}' if self.saved.display else 'Not configured'
-        ids = ', '.join(str(row[0]) for row in slots) if self.saved.display and not self.saved.paused else ''
+        results = self.current_results()
+        assigned = ({row[0] for row in slots if row[0] != AUTO_ID} |
+                    {ident for status, ident in results.values() if status == 'ok'})
+        ids = ', '.join(map(str, sorted(assigned))) if self.saved.display and not self.saved.paused else ''
         last_sent = self.last_sent or '—'
         text = (f'Status: {self.status}\nDestination: {destination}\nPC IDs in use on this PC: {ids or "None"}\n'
                 f'Last UDP send: {last_sent}\n\n'
-                'The display firmware does not acknowledge UDP telemetry.\n'
-                'Verify reception and ID availability on the display’s PCs page.')
+                'Fixed telemetry has no acknowledgement. Automatic IDs require a signed display reply.\n'
+                'Manage the LCD selection on the display’s PCs page.')
+        occupied = self.occupied if results else None
+        if occupied is not None:
+            listed = ', '.join(str(ident) for ident in range(16) if occupied & (1 << ident))
+            free = sum(not bool(occupied & (1 << ident)) for ident in AUTOMATIC_SLOTS)
+            text += f'\nOccupied PC IDs: {listed or "None"}\nAutomatic pool: {free}/7 free'
         if self.load_error or self.last_error:
             text += f'\n\n{self.load_error or self.last_error}'
         text += ''.join(f'\n\nGPU {adapter.name}\nHardware address: {adapter.hardware_key}' for adapter in self.inventory)
@@ -324,11 +423,14 @@ class Desktop:
             autostart = starts_at_signin()
         except OSError:
             autostart = False
+        config = asdict(self.saved)
+        del config['pairing_blob'], config['installation_id']
         return {
             'machine': self.saved.name or socket.gethostname(), 'status': self.status, 'tone': self.tone,
             'destination': destination, 'lastSend': last_sent, 'activeIds': ids or '—',
             'detected': len(self.inventory), 'paused': self.saved.paused, 'cards': self.cards(),
-            'diagnostics': text, 'config': {**asdict(self.saved), 'autostart': autostart},
+            'diagnostics': text, 'config': {**config, 'autostart': autostart},
+            'paired': bool(self.saved.pairing_blob), 'occupied': occupied,
             'warning': self.load_error or self.warning,
         }
 
@@ -384,6 +486,8 @@ class Desktop:
     def handle_event(self, action, value):
         if action == 'report':
             self.update_status(value)
+        elif action == 'leases':
+            self.update_leases(*value)
         elif action == 'web':
             self.handle_web(*value)
         elif action in PAGES:
@@ -413,6 +517,8 @@ class Desktop:
                     self.scan()
                 if self.retry_at and time.monotonic() >= self.retry_at:
                     self.request_run()
+                if self.status in ('Confirmed', 'Partially confirmed') and not self.current_results():
+                    self.set_status('Unconfirmed', 'error')
                 if self.pending and not (self.worker and self.worker.is_alive()):
                     self.start_worker()
                 try:

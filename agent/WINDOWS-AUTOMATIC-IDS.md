@@ -1,6 +1,6 @@
 # Automatic PC IDs for the Windows agent
 
-This guide is for adding automatic PC IDs to the Windows agent. The published Windows agent 1.2.0 uses fixed IDs and JSON v1 over UDP port 42100. The Waveshare firmware used with the updated Debian agent also accepts signed reservations on that port.
+Windows agent 1.3.0 supports automatic PC IDs. Versions through 1.2.0 use fixed IDs and JSON v1 over UDP port 42100. The Waveshare firmware used with the updated Debian agent also accepts signed reservations on that port. See the [Windows setup guide](README-Windows.md#automatic-pc-ids) for pairing and mode selection.
 
 ## Slot policy
 

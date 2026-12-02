@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory)][string]$ISCC,
     [Parameter(Mandatory)][string]$WebUICli,
     [string]$Python = 'python',
-    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$AgentVersion = '1.2.0'
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$AgentVersion = '1.3.0'
 )
 
 $ErrorActionPreference = 'Stop'

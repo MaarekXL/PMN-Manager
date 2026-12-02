@@ -1,11 +1,13 @@
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from windows_gpu import Adapter
-from windows_profile import Profile, assign_id, collector_plan, read_profile, reconcile, write_profile
+from windows_profile import Profile, assign_id, collector_plan, read_lease_history, read_profile, reconcile, write_lease_history, write_profile
+from windows_sender import adapter_client
 
 
 NVIDIA = Adapter('RTX 4070', 0x10DE, 0x2786, 11, 12, (0, 10), (1, 0, 0))
@@ -52,6 +54,25 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(sum(row.enabled for row in profile.slots), 16)
         self.assertEqual(sum(row.pc_id is None for row in profile.slots), 1)
         self.assertEqual(reconcile(Profile(), [NVIDIA, NVIDIA]).slots, ())
+
+    def test_automatic_identity_and_legacy_fixed_mode(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            (path / 'settings.json').write_text(
+                '{"version":1,"display":"127.0.0.1","slots":[{"key":"' + NVIDIA.hardware_key +
+                '","name":"RTX 4070","pc_id":9,"enabled":true}]}', encoding='utf-8')
+            old, _ = read_profile(path, [NVIDIA, INTEL])
+            self.assertEqual(old.slots[0].mode, 'fixed')
+            self.assertEqual(collector_plan(old, [NVIDIA])[1][0][0], 9)
+            new = replace(old, slots=(replace(old.slots[0], mode='automatic'), old.slots[1])).with_identity()
+            write_profile(path, new)
+            reread, _ = read_profile(path, [INTEL, NVIDIA])
+            self.assertEqual(reread.installation_id, new.installation_id)
+            self.assertEqual(collector_plan(reread, [INTEL, NVIDIA])[1][0][0], 255)
+            identity = adapter_client(new.installation_id, NVIDIA.hardware_key)
+            write_lease_history(path, new.endpoint, {identity: 3})
+            self.assertEqual(read_lease_history(path, new.endpoint), {identity: 3})
+            self.assertEqual(read_lease_history(path, ('another-pmn.local', 42100)), {})
 
 
 if __name__ == '__main__':

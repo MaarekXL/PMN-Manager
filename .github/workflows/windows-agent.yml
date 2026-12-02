@@ -55,6 +55,8 @@ jobs:
         run: |
           python agent/installer/test_windows_profile.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python agent/installer/test_windows_leases.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $installer = Get-ChildItem dist -Filter 'PMN-Manager-Agent-Setup-*-x64.exe'
           New-Item "$env:RUNNER_TEMP/pmn-smoke" -ItemType Directory -Force | Out-Null
           python agent/installer/smoke_test.py $installer.FullName "$env:RUNNER_TEMP/pmn-smoke"
