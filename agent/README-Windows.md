@@ -33,6 +33,8 @@ Click the PARMETON icon to open settings, or right-click for **Start telemetry**
 
 Each GPU sample includes dedicated memory usage from Windows WDDM and the dedicated capacity reported by DXGI, in GiB. This uses adapter-wide counters and works independently of **Additional hardware sensors**. An integrated GPU may report only a small dedicated reservation. Its shared system memory is excluded. `--hardware-check` reports the VRAM readings or the reason they are unavailable for each adapter.
 
+See the [Windows GPU memory telemetry notes](WINDOWS-GPU-MEMORY.md) for the firmware contract and an optional shared-memory extension.
+
 ## CPU temperature and PawnIO
 
 Some processors, including the Ryzen 5 5500X3D, need access to [PawnIO](https://github.com/namazso/PawnIO.Setup/releases) for CPU temperature. Enable **Additional hardware sensors** in Settings. If Diagnostics reports `PawnIO access denied`, select **Run PMN Manager as administrator (Windows asks for approval)** in the installer. This optional setting is off on a new installation. The app asks for UAC approval when starting, including at sign-in if you enable that option. Open the app with your usual administrator-capable account so its existing settings and pairing remain accessible. If Windows does not grant elevation, telemetry starts with standard rights. **Diagnostics** shows the current Windows privilege level.
