@@ -103,7 +103,7 @@ The dashboard's `STORAGE` panel adds used space and usable capacity across mount
 
 ## Run the Windows agent
 
-Download the [Windows 11 x64 installer](https://github.com/MaarekXL/PMN-Manager/releases/tag/windows-agent-v1.3.0) and enter your display's address in PMN Manager. Choose **Fixed** or **Automatic** for each detected GPU. Pair an updated display to use automatic IDs in PC1–PC7. Fixed IDs remain available on previous firmware. See the [Windows build and setup guide](agent/README-Windows.md).
+Download the [Windows 11 x64 installer](https://github.com/MaarekXL/PMN-Manager/releases/tag/windows-agent-v1.3.1) and enter your display's address in PMN Manager. Choose **Fixed** or **Automatic** for each detected GPU. Pair an updated display to use automatic IDs in PC1–PC7. Fixed IDs remain available on previous firmware. See the [Windows build and setup guide](agent/README-Windows.md).
 
 ## UDP format
 

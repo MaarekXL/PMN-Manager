@@ -5,14 +5,17 @@ from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from windows_gpu import Adapter
-from windows_profile import Profile, assign_id, collector_plan, read_lease_history, read_profile, reconcile, write_lease_history, write_profile
+from windows_gpu import Adapter, resolve_adapters
+from windows_profile import (GpuSlot, Profile, assign_id, collector_plan, gpu_profile_issues, read_lease_history,
+                             read_profile, reconcile, write_lease_history, write_profile)
 from windows_sender import adapter_client
+from windows_stats import inspect_cpu_reading, readings_by_adapter
 
 
 NVIDIA = Adapter('RTX 4070', 0x10DE, 0x2786, 11, 12, (0, 10), (1, 0, 0))
 INTEL = Adapter('Intel UHD 770', 0x8086, 0xA780, 10, 1, (0, 11), (0, 2, 0))
 AMD = Adapter('AMD Radeon RX 7600', 0x1002, 9, 2, 8, (0, 12), (3, 0, 0))
+ARC = Adapter('Intel(R) Arc(TM) A750 Graphics', 0x8086, 0x56A1, 0x3934172F, 8, (0, 13), (11, 0, 0))
 
 
 class ProfileTest(unittest.TestCase):
@@ -73,6 +76,54 @@ class ProfileTest(unittest.TestCase):
             write_lease_history(path, new.endpoint, {identity: 3})
             self.assertEqual(read_lease_history(path, new.endpoint), {identity: 3})
             self.assertEqual(read_lease_history(path, ('another-pmn.local', 42100)), {})
+
+    def test_techmaster_profile_migration_retains_canonical_assignment(self):
+        legacy = GpuSlot(ARC.model_key, ARC.name, 1, False, 'automatic')
+        current = GpuSlot(ARC.hardware_key, ARC.name, 2, True, 'automatic')
+        radeon = GpuSlot(AMD.hardware_key, AMD.name, 0, True, 'automatic')
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            saved = Profile(slots=(radeon, legacy, current)).with_identity()
+            write_profile(path, saved)
+            notices = []
+            new, _ = read_profile(path, [AMD, ARC], migrated=notices)
+            self.assertEqual(new.slots, (radeon, current))
+            self.assertEqual(new.installation_id, saved.installation_id)
+            self.assertIn('Reconciled', notices[0])
+            _, slots = collector_plan(new, [AMD, ARC])
+            self.assertEqual([gpu for _, _, gpu in slots], [AMD, ARC])
+        legacy = replace(legacy, enabled=True, mode='fixed', pc_id=8)
+        self.assertEqual(reconcile(Profile(slots=(legacy,)), [ARC]).slots, (replace(legacy, key=ARC.hardware_key),))
+
+    def test_duplicate_enumeration_is_reported_without_hiding_identical_physical_cards(self):
+        other_arc = replace(ARC, luid=(0, 14), pci=(12, 0, 0))
+        no_address = replace(ARC, luid=(0, 15), pci=None)
+        same_address = replace(ARC, luid=(0, 16))
+        found, issues = resolve_adapters([AMD, ARC, no_address, ARC, other_arc, same_address])
+        self.assertCountEqual(found, [AMD, ARC, other_arc])
+        self.assertEqual(len(issues), 3)
+        self.assertEqual(resolve_adapters([replace(ARC, pci=None)], previous=[ARC]), ([ARC], ()))
+        profile = Profile(slots=(GpuSlot(ARC.hardware_key, ARC.name, 8, True),))
+        self.assertEqual(reconcile(profile, [no_address], enable_new=True).slots, profile.slots)
+        self.assertEqual(collector_plan(profile, [no_address])[1], [])
+        self.assertIn('suspended', gpu_profile_issues(profile, [no_address])[0])
+
+    def test_ryzen_zero_and_pawnio_status(self):
+        raw = {'Kind': 'cpu', 'Temp': 0.0, 'TempSource': 'Core (Tctl/Tdie)'}
+        result = inspect_cpu_reading([raw], 'access_denied', [])
+        self.assertEqual(result[:3], (None, None, None))
+        self.assertIn('access denied', result[3])
+        self.assertIn('outside the accepted range', inspect_cpu_reading([raw], 'available', [])[3])
+        good = dict(raw, Temp=50.500008, Watts=39.31)
+        self.assertEqual(inspect_cpu_reading([good], 'available', []), (50.5, 39.31, 'Core (Tctl/Tdie)', ''))
+        self.assertIsNone(inspect_cpu_reading([good, good], 'available', [])[0])
+
+    def test_intel_sensor_id_and_ambiguous_measurements(self):
+        row = {'Kind': 'Intel', 'Name': 'Driver spelling', 'Device': '0x56A1', 'Temp': 50}
+        self.assertEqual(readings_by_adapter([INTEL, ARC], [row]), {ARC.luid: row})
+        issues = []
+        self.assertEqual(readings_by_adapter([INTEL, ARC], [row, row], issues), {})
+        self.assertIn('Duplicate sensor readings', issues[0])
 
 
 if __name__ == '__main__':

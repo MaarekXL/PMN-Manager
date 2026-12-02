@@ -4,7 +4,7 @@ from collections import defaultdict
 import csv
 import ctypes as ct
 from ctypes import wintypes as wt
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import os
 import re
@@ -30,12 +30,49 @@ class Adapter:
     pci: tuple[int, int, int] | None = None
 
     @property
+    def model_key(self):
+        return f'{self.vendor:04x}:{self.device:04x}:{self.subsystem:08x}'
+
+    @property
     def hardware_key(self):
-        prefix = f'{self.vendor:04x}:{self.device:04x}:{self.subsystem:08x}'
         if self.pci is None:
-            return prefix
+            return self.model_key
         bus, device, function = self.pci
-        return f'{prefix}@{bus:02x}:{device:02x}.{function}'
+        return f'{self.model_key}@{bus:02x}:{device:02x}.{function}'
+
+
+def resolve_adapters(reported, previous=()):
+    """Keep one row per proven adapter and refuse uncertain duplicate identities."""
+    previous_pci = {(a.luid, a.model_key): a.pci for a in previous if a.pci is not None}
+    luids = defaultdict(list)
+    for row in reported:
+        if row.pci is None and (pci := previous_pci.get((row.luid, row.model_key))) is not None:
+            row = replace(row, pci=pci)
+        luids[row.luid].append(row)
+
+    issues = []
+    candidates = defaultdict(list)
+    for rows in luids.values():
+        locations = {row.pci for row in rows if row.pci is not None}
+        if len({row.model_key for row in rows}) > 1 or len(locations) > 1:
+            issues.append(f'Conflicting DXGI identities for {rows[0].name}. Telemetry blocked for these entries.')
+            continue
+        row = min(rows, key=lambda a: (a.pci is None, -a.dedicated_bytes, a.name))
+        if len(rows) > 1:
+            issues.append(f'Duplicate DXGI entries for {row.name} shared one adapter LUID.')
+        candidates[row.hardware_key].append(row)
+
+    models_with_location = {rows[0].model_key for rows in candidates.values() if rows[0].pci is not None}
+    usable = []
+    for rows in candidates.values():
+        row = min(rows, key=lambda a: (-a.dedicated_bytes, a.luid, a.name))
+        if row.pci is None and (len(rows) > 1 or row.model_key in models_with_location):
+            issues.append(f'Unresolved PCI identity for {row.name}. Telemetry blocked for unlocated entries.')
+            continue
+        if len(rows) > 1:
+            issues.append(f'Duplicate DXGI entries for {row.name} shared {row.hardware_key}.')
+        usable.append(row)
+    return usable, tuple(sorted(set(issues)))
 
 
 class AdapterDescription(ct.Structure):

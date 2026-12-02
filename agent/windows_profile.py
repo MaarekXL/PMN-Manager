@@ -96,8 +96,52 @@ def adapter_map(inventory):
     return {adapter.hardware_key: adapter for adapter in inventory if counts[adapter.hardware_key] == 1}
 
 
+def location_aliases(inventory):
+    addresses = {}
+    for adapter in adapter_map(inventory).values():
+        if adapter.pci is not None:
+            addresses.setdefault(adapter.model_key, []).append(adapter.hardware_key)
+    return addresses
+
+
+def hidden_gpu_slot(key, inventory, addresses):
+    return key not in inventory and '@' not in key and key in addresses
+
+
+def gpu_profile_issues(profile, inventory):
+    known = adapter_map(inventory)
+    addresses = location_aliases(inventory)
+    issues = []
+    for row in profile.slots:
+        if hidden_gpu_slot(row.key, known, addresses):
+            matches = addresses[row.key]
+            if len(matches) > 1:
+                issues.append(f'{row.name} has an old setting without a PCI address. Select the intended card by address.')
+        elif '@' in row.key and row.key not in known and row.key.split('@', 1)[0] in known:
+            issues.append(f'{row.name} is reported without its saved PCI address. Telemetry for that assignment is suspended.')
+    return issues
+
+
+def gpu_migrations(previous, current):
+    kept = {row.key: row for row in current.slots}
+    messages = []
+    for row in previous.slots:
+        if row.key in kept:
+            continue
+        matches = [item for key, item in kept.items() if key.startswith(row.key + '@')]
+        if len(matches) == 1:
+            target = matches[0]
+            if row.enabled and (row.mode, row.pc_id, row.enabled) != (target.mode, target.pc_id, target.enabled):
+                messages.append(f'{row.name} had conflicting saved assignments. Kept the settings for {target.key}.')
+            else:
+                messages.append(f'Reconciled the old GPU assignment for {row.name} with {target.key}.')
+    return messages
+
+
 def reconcile(profile, inventory, *, enable_new=False):
     known = adapter_map(inventory)
+    addresses = location_aliases(inventory)
+    saved = {row.key: row for row in profile.slots}
     slots = []
     for row in profile.slots:
         key = row.key
@@ -109,12 +153,19 @@ def reconcile(profile, inventory, *, enable_new=False):
             else:
                 if not any(other.key == candidate.hardware_key for other in profile.slots + tuple(slots)):
                     key = candidate.hardware_key
+        elif hidden_gpu_slot(key, known, addresses) and len(addresses[key]) == 1:
+            target = addresses[key][0]
+            if target not in saved:
+                key = target
+            else:
+                continue
         slots.append(replace(row, key=key, name=known[key].name if key in known else row.name))
 
     used = {row.pc_id for row in slots if row.mode == 'fixed'}
     existing = {row.key for row in slots}
+    previously_located = {key.split('@', 1)[0] for key in existing if '@' in key}
     for key, adapter in sorted(known.items(), key=lambda item: (-item[1].dedicated_bytes, item[0])):
-        if key in existing:
+        if key in existing or (adapter.pci is None and adapter.model_key in previously_located):
             continue
         slot = next((ident for ident in IDS if ident not in used), None)
         used.add(slot)
@@ -188,7 +239,7 @@ def _legacy_slots(section, inventory, profile, *, overlay=False):
     return replace(profile, slots=tuple(slots))
 
 
-def read_profile(directory, inventory):
+def read_profile(directory, inventory, *, migrated=None):
     """Return settings plus any provisioning file to consume after a successful save."""
     settings = directory / 'settings.json'
     legacy = directory / 'agent.ini'
@@ -214,8 +265,11 @@ def read_profile(directory, inventory):
                                     overlay=settings.is_file() or legacy.is_file())
             if profile.endpoint != previous_endpoint:
                 profile = replace(profile, pairing_blob='')
+        previous = profile
         profile = reconcile(profile, inventory)
         profile.validate()
+        if migrated is not None:
+            migrated.extend(gpu_migrations(previous, profile))
     except (OSError, configparser.Error, KeyError, TypeError, ValueError, UnicodeError) as error:
         raise ValueError(f'Could not load PMN settings. {error}') from error
     return profile, provision if provision.is_file() else None

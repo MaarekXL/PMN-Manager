@@ -187,6 +187,9 @@ function changeId(slot, select, name) {
 }
 
 function syncAdapters(data) {
+  const available = new Set(data.config.slots.map((slot) => slot.key));
+  saved.slots = saved.slots.filter((slot) => available.has(slot.key));
+  draft.slots = draft.slots.filter((slot) => available.has(slot.key));
   const known = new Set(draft.slots.map((slot) => slot.key));
   const added = data.config.slots.filter((slot) => !known.has(slot.key));
   const before = JSON.stringify(state?.cards);
