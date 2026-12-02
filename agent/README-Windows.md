@@ -1,23 +1,33 @@
 # PMN Manager Agent for Windows 11
 
-Run the [Windows installer](https://github.com/MaarekXL/PMN-Manager/releases/tag/windows-agent-v1.2.0) and open **PMN Manager**. Installation is per user. The English settings UI uses [Microsoft WebUI 3](https://microsoft.github.io/webui/) and the system [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). On an upgrade from 1.0.0, the agent imports the existing destination and GPU IDs. Version 1.1.0 settings carry over directly.
+Run the [Windows installer](https://github.com/MaarekXL/PMN-Manager/releases/tag/windows-agent-v1.3.0) and open **PMN Manager**. Installation is per user. The English settings UI uses [Microsoft WebUI 3](https://microsoft.github.io/webui/) and the system [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). On upgrade, the agent preserves existing destination and GPU settings and treats existing IDs as **Fixed**.
 
 Open **Settings** to enter the display’s IPv4 address or host name and UDP port (**42100** by default). Open **Overview** to review the detected GPUs and click **Apply settings**. One enabled GPU occupies one PC ID. Reserve distinct IDs across all computers connected to the same display.
 
-| PC | Detected GPU to enable | Suggested PC ID |
+| PC | Detected GPU to enable | Example fixed ID |
 |---|---|---:|
-| Local workstation | NVIDIA GeForce RTX 4070 | 0 |
-| Local workstation | Intel UHD Graphics 770 | 1 |
-| Techmaster | Intel Arc A750 | 2 |
-| Techmaster | AMD Radeon RX 7600 | 3 |
+| Local workstation | NVIDIA GeForce RTX 4070 | 8 |
+| Local workstation | Intel UHD Graphics 770 | 9 |
+| Techmaster | Intel Arc A750 | 10 |
+| Techmaster | AMD Radeon RX 7600 | 11 |
 
-Use **PC ID** on a GPU card to set its ID or swap two local assignments after reviewing the proposed change. Select the dash to release an ID. Check the display’s **PCs** page before changing IDs shared with other computers. Temporarily unavailable GPUs keep their IDs. GPUs first detected after initial setup remain disabled until enabled. A single PC can use up to 16 IDs if they are available on the display.
+In **Fixed** mode, use **PC ID** on a GPU card to set its ID or swap two local assignments after reviewing the proposed change. Select the dash to release an ID. Check the display’s **PCs** page before changing IDs shared with other computers. Temporarily unavailable GPUs keep their settings. GPUs first detected after initial setup remain disabled until enabled.
+
+## Automatic PC IDs
+
+1. On an updated Waveshare display, set an administrator password under **Account** and generate a key under **PCs → Automatic PC IDs**.
+2. In Windows **Settings**, enter the display address and paste the 32-character **Display pairing key**. In **Overview**, select **Automatic** and enable telemetry on each GPU you want to send. Click **Apply settings**.
+3. Check each card for **Confirmed** and its assigned ID. The display selects an available slot in PC1–PC7. PC0 is normally reserved for the main Debian PC, and PC8–PC15 are fixed IDs. Use the **PCs** portal to select which PC to display on the LCD.
+
+Windows protects the saved key for the current Windows user with DPAPI. Replace it in **Settings** after rotating the display key. A change to the destination address or port requires a key for that destination. **Unconfirmed** means a signed acknowledgement is missing. **Automatic pool full** means all seven automatic slots are occupied, even if a fixed ID is free. A previous ID may be shown as **Last confirmed**. Automatic mode keeps retrying discovery without sending unsigned telemetry. Select **Fixed** explicitly for displays that lack reservations.
+
+See the [Windows protocol notes](WINDOWS-AUTOMATIC-IDS.md) and [UDP reservation specification](TELEMETRY-LEASES.md).
 
 ## Notification area
 
 Click the PARMETON icon to open settings, or right-click for **Start telemetry**, **Pause telemetry**, **Diagnostics**, **Open logs** and **Exit**. Check the taskbar’s hidden-icons area if needed. Closing the window keeps the agent running in the notification area. Enable **Start PMN Manager when I sign in to Windows** in settings to launch it at sign-in.
 
-The **Sending** status means that Windows accepted the UDP send. Verify reception in **PCs** on the display. Diagnostics records the last send and provides a shortcut to that page. Unavailable sensor measurements appear as dashes on the display. The agent monitors NVIDIA, Intel and AMD drivers; readings depend on the active driver and hardware. Windows 11 x64 is the tested target. Windows on Arm can use x64 emulation, subject to driver compatibility.
+**Sending** reports a local UDP send in Fixed mode. **Confirmed** reports a signed acknowledgement in Automatic mode. Diagnostics lists occupied IDs when the display returns a signed snapshot and provides a shortcut to its **PCs** page. Unavailable sensor measurements appear as dashes on the display. The agent supports NVIDIA, Intel and AMD drivers. Windows 11 x64 is the tested target.
 
 ## Command-line diagnostics
 
@@ -34,7 +44,7 @@ The standalone command-line agent also accepts a target and GPU options directly
 ## Unattended installation
 
 ```powershell
-.\PMN-Manager-Agent-Setup-1.2.0-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DISPLAY=192.0.2.10 /PCID=2 /PCNAME=Techmaster /GPU=A750 '/GPU2=RX 7600' /GPUID2=3 /TASKS=autostart
+.\PMN-Manager-Agent-Setup-1.3.0-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DISPLAY=192.0.2.10 /PCID=10 /PCNAME=Techmaster /GPU=A750 '/GPU2=RX 7600' /GPUID2=11 /TASKS=autostart
 ```
 
 The address is an example. Use `/TASKS=!autostart` to turn off Windows sign-in startup. `/UDPPORT=42100` selects a custom port. An unattended install with startup enabled launches the agent in the notification area. When startup is disabled, open **PMN Manager** to apply the provisioned settings. Omitted connection options retain their existing values on upgrade.

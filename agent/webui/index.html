@@ -59,7 +59,8 @@
               </article>
             </for>
           </div>
-          <p id="id-hint" class="inline-note">Use a different PC ID for every GPU and computer connected to this display.</p>
+          <p id="id-hint" class="inline-note">Fixed IDs must be unique on the display. Automatic IDs use PC1–PC7.</p>
+          <p id="automatic-pool" class="inline-note" hidden></p>
         </section>
       </section>
       <section id="settings" class="page" aria-labelledby="settings-title" hidden>
@@ -70,6 +71,9 @@
             <label class="field wide">Display address<input id="display" name="display" type="text" maxlength="253" placeholder="IPv4 address or host name" spellcheck="false"></label>
             <label class="field">UDP port<input id="port" name="port" type="number" min="1" max="65535" required></label>
             <label class="field"><span>PC name <small>Optional</small></span><input id="name" name="name" type="text" maxlength="48"></label>
+            <label class="field wide"><span>Display pairing key <small id="pairing-status">Optional</small></span><input id="pairing-key" type="password" maxlength="32" autocomplete="off" spellcheck="false" placeholder="32 lowercase hexadecimal characters"></label>
+            <p class="inline-note wide">Get the key from <strong>PCs → Automatic PC IDs</strong> on the display.</p>
+            <label id="forget-control" class="check wide" hidden><input id="forget-pairing" type="checkbox">Forget the saved display key</label>
           </section>
           <section class="panel form-panel" aria-labelledby="collection-title">
             <h2 id="collection-title">Collection</h2>
@@ -101,9 +105,11 @@
       <h3></h3>
       <div class="adapter-details"><span></span><span></span></div>
       <div class="adapter-controls">
-        <label class="pc-id">PC ID <select></select></label>
+        <label class="pc-id">ID mode <select class="id-mode"><option value="fixed">Fixed</option><option value="automatic">Automatic</option></select></label>
+        <label class="pc-id fixed-control">PC ID <select class="fixed-id"></select></label>
         <label class="adapter-switch"><input type="checkbox" class="send-toggle">Send telemetry</label>
       </div>
+      <p class="lease-readout" hidden></p>
     </article>
   </template>
   <dialog id="swap-dialog" aria-labelledby="swap-title">

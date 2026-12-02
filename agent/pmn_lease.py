@@ -15,6 +15,19 @@ AUTO_ID = 255
 AUTOMATIC_SLOTS = range(1, 8)
 HEX_KEY = re.compile(r'[0-9a-f]{32}')
 WIRE_LIMIT = 1024
+NONCE = re.compile(rb'[0-9a-f]{32}')
+STAMP = re.compile(rb'[0-9]{1,19}')
+MASK = re.compile(rb'[0-9]{1,5}')
+
+
+class LeaseCancelled(Exception):
+    """The owner stopped waiting for exchange results."""
+
+
+def parse_mask(value):
+    if MASK.fullmatch(value) and (mask := int(value)) <= 65535:
+        return mask
+    return None
 
 
 def read_key(path):
@@ -29,38 +42,49 @@ def client_id(machine, adapter):
 
 
 class LeaseClient:
-    def __init__(self, sender, key):
+    def __init__(self, sender, key, *, stopped=None):
         self.sender = sender
         self.key = key
+        self.stopped = stopped
+
+    def check_cancelled(self):
+        if self.stopped and self.stopped():
+            raise LeaseCancelled
 
     def sign(self, value):
         return hmac.digest(self.key, value, 'sha256').hex().encode('ascii')
 
     def receive(self, deadline):
         while (remaining := deadline - time.monotonic()) > 0:
-            self.sender.settimeout(remaining)
+            self.check_cancelled()
+            self.sender.settimeout(min(remaining, 0.05) if self.stopped else remaining)
             try:
                 packet = self.sender.recv(256)
             except TimeoutError:
-                return
+                continue
             body, _, signature = packet.rpartition(b'|')
             if hmac.compare_digest(self.sign(body), signature):
                 yield body.split(b'|')
 
     def discover(self):
+        self.check_cancelled()
         nonce = secrets.token_hex(16).encode('ascii')
         body = b'Q|' + nonce
         self.sender.send(body + b'|' + self.sign(body))
         for fields in self.receive(time.monotonic() + 0.35):
             if len(fields) == 5 and fields[:2] == [b'H', nonce]:
                 _, _, boot, stamp, mask = fields
-                return boot, stamp, int(mask)
+                occupied = parse_mask(mask)
+                if NONCE.fullmatch(boot) and STAMP.fullmatch(stamp) and occupied is not None:
+                    return boot, stamp, occupied
+        self.check_cancelled()
         raise TimeoutError('No signed response from the display. Check its address and telemetry key.')
 
     def send(self, samples):
         boot, stamp, occupied = self.discover()
         pending = set()
         for identity, sample in samples:
+            self.check_cancelled()
             client = identity.encode('ascii')
             data = json.dumps(sample, ensure_ascii=True, separators=(',', ':'), allow_nan=False).encode('ascii')
             if len(data) >= WIRE_LIMIT:
@@ -75,11 +99,21 @@ class LeaseClient:
             if len(fields) != 7 or fields[:3] != [b'A', boot, stamp] or fields[3] not in pending:
                 continue
             _, _, _, client, result, raw_id, raw_occupied = fields
+            mask = parse_mask(raw_occupied)
+            if mask is None:
+                continue
+            if result == b'ok' and re.fullmatch(rb'[0-9]{1,2}', raw_id) and int(raw_id) < 16:
+                assigned = int(raw_id)
+            elif result in (b'busy', b'full', b'stale') and raw_id == b'-1':
+                assigned = -1
+            else:
+                continue
             pending.remove(client)
-            occupied = int(raw_occupied)
-            results[client.decode('ascii')] = (result.decode('ascii'), int(raw_id))
+            occupied = mask
+            results[client.decode('ascii')] = (result.decode('ascii'), assigned)
             if not pending:
                 break
+        self.check_cancelled()
         for client in pending:
             results[client.decode('ascii')] = ('unconfirmed', -1)
         return results, occupied

@@ -40,7 +40,8 @@ function show(page) {
 }
 
 function controls() {
-  const changed = draft && JSON.stringify(draft) !== JSON.stringify(saved);
+  const changed = draft && (JSON.stringify(draft) !== JSON.stringify(saved) ||
+    $('pairing-key').value || $('forget-pairing').checked);
   $('apply').disabled = busy || !changed;
   $('discard').disabled = busy || !changed;
   $('run-toggle').disabled = busy || !state;
@@ -51,7 +52,7 @@ function configForUi(config) {
   for (const name of fields) values[name] = config[name];
   values.port = String(values.port);
   values.interval = String(values.interval);
-  values.slots = config.slots.map(({ key, pc_id, enabled }) => ({ key, pc_id, enabled }));
+  values.slots = config.slots.map(({ key, pc_id, enabled, mode }) => ({ key, pc_id, enabled, mode: mode || 'fixed' }));
   return values;
 }
 
@@ -62,6 +63,8 @@ function adoptConfig(config) {
     if ($(name).type === 'checkbox') $(name).checked = draft[name];
     else $(name).value = draft[name];
   }
+  $('pairing-key').value = '';
+  $('forget-pairing').checked = false;
   renderAdapters();
   controls();
 }
@@ -78,6 +81,16 @@ function updateFacts(data) {
   $('run-toggle').textContent = data.paused ? 'Start' : 'Pause';
   $('diagnostic-text').textContent = data.diagnostics;
   $('open-display').disabled = !data.config.display;
+  $('pairing-status').textContent = data.paired ? 'Saved for this display' : 'Optional';
+  $('forget-control').hidden = !data.paired;
+  const occupied = $('automatic-pool');
+  occupied.hidden = !Number.isInteger(data.occupied);
+  if (!occupied.hidden) {
+    const ids = Array.from({ length: 16 }, (_, id) => id).filter((id) => data.occupied & (1 << id));
+    const free = 7 - ids.filter((id) => id >= 1 && id <= 7).length;
+    occupied.textContent = 'Automatic pool: ' + free + '/7 free · Occupied: ' +
+      (ids.map((id) => 'PC' + id).join(', ') || 'None');
+  }
   controls();
 }
 
@@ -97,7 +110,25 @@ function renderAdapters() {
     const details = card.querySelectorAll('.adapter-details span');
     details[0].textContent = info.vendorLabel;
     details[1].textContent = info.location;
-    const idSelect = card.querySelector('select');
+    const mode = card.querySelector('.id-mode');
+    mode.value = slot?.mode ?? 'fixed';
+    mode.disabled = !slot;
+    mode.setAttribute('aria-label', 'ID mode for ' + info.name);
+    mode.addEventListener('change', () => {
+      slot.mode = mode.value;
+      if (slot.mode === 'fixed' && (slot.pc_id === null ||
+          draft.slots.some((other) => other !== slot && other.mode === 'fixed' && other.pc_id === slot.pc_id))) {
+        slot.pc_id = null;
+        slot.enabled = false;
+      }
+      renderAdapters();
+      message(slot.mode === 'automatic' && !state.paired
+        ? 'Set the display pairing key in Settings and apply the changes.' : 'Apply settings to update the ID mode.');
+      controls();
+    });
+    const idSelect = card.querySelector('.fixed-id');
+    const automatic = slot?.mode === 'automatic';
+    card.querySelector('.fixed-control').hidden = automatic;
     idSelect.setAttribute('aria-label', 'PC ID for ' + info.name);
     idSelect.append(new Option('—', ''));
     for (let id = 0; id < 16; id++) idSelect.append(new Option(String(id), String(id)));
@@ -106,13 +137,23 @@ function renderAdapters() {
     idSelect.addEventListener('change', () => changeId(slot, idSelect, info.name));
     const toggle = card.querySelector('.send-toggle');
     toggle.checked = slot?.enabled ?? false;
-    toggle.disabled = !slot || slot.pc_id === null || (!info.present && !slot.enabled);
+    toggle.disabled = !slot || (!automatic && slot.pc_id === null) || (!info.present && !slot.enabled);
     toggle.setAttribute('aria-label', 'Send telemetry for ' + info.name);
     toggle.addEventListener('change', () => {
       slot.enabled = toggle.checked;
       message('Apply settings to update telemetry.');
       controls();
     });
+    if (automatic) {
+      const readout = card.querySelector('.lease-readout');
+      readout.hidden = false;
+      const status = !slot.enabled ? 'Disabled' : info.leaseStatus || 'Apply to request an ID';
+      const confirmed = status === 'Confirmed' && Number.isInteger(info.assignedId);
+      readout.textContent = confirmed ? 'Confirmed · PC' + info.assignedId : status +
+        (Number.isInteger(info.lastAssignedId) ? ' · Last confirmed PC' + info.lastAssignedId : '');
+      readout.dataset.tone = confirmed ? 'active' :
+        ['Unconfirmed', 'Slot occupied', 'Automatic pool full', 'Pairing required'].includes(status) ? 'error' : 'neutral';
+    }
     list.append(card);
   }
   if (!list.childElementCount) {
@@ -125,7 +166,7 @@ function renderAdapters() {
 
 function changeId(slot, select, name) {
   const next = select.value === '' ? null : Number(select.value);
-  const other = draft.slots.find((item) => next !== null && item !== slot && item.pc_id === next);
+  const other = draft.slots.find((item) => next !== null && item !== slot && item.mode === 'fixed' && item.pc_id === next);
   if (!other) {
     slot.pc_id = next;
     if (next === null) slot.enabled = false;
@@ -150,10 +191,11 @@ function syncAdapters(data) {
   const added = data.config.slots.filter((slot) => !known.has(slot.key));
   const before = JSON.stringify(state?.cards);
   updateFacts(data);
-  for (const { key, pc_id, enabled } of added) {
-    saved.slots.push({ key, pc_id, enabled });
-    const claimed = pc_id !== null && draft.slots.some((slot) => slot.pc_id === pc_id);
-    draft.slots.push({ key, pc_id: claimed ? null : pc_id, enabled: !claimed && enabled });
+  for (const { key, pc_id, enabled, mode = 'fixed' } of added) {
+    saved.slots.push({ key, pc_id, enabled, mode });
+    const claimed = mode === 'fixed' && pc_id !== null &&
+      draft.slots.some((slot) => slot.mode === 'fixed' && slot.pc_id === pc_id);
+    draft.slots.push({ key, pc_id: claimed ? null : pc_id, enabled: !claimed && enabled, mode });
   }
   if (before !== JSON.stringify(data.cards)) renderAdapters();
   controls();
@@ -169,7 +211,8 @@ async function apply() {
   busy = true;
   controls();
   try {
-    const data = await request('save', draft);
+    const data = await request('save', { ...draft, pairingKey: $('pairing-key').value,
+      forgetPairing: $('forget-pairing').checked });
     updateFacts(data);
     adoptConfig(data.config);
     message(data.warning || 'Settings applied.', Boolean(data.warning));
@@ -213,6 +256,14 @@ if (bridge) {
   for (const name of fields) $(name).addEventListener('input', () => {
     if (!draft) return;
     draft[name] = $(name).type === 'checkbox' ? $(name).checked : $(name).value;
+    controls();
+  });
+  $('pairing-key').addEventListener('input', () => {
+    if ($('pairing-key').value) $('forget-pairing').checked = false;
+    controls();
+  });
+  $('forget-pairing').addEventListener('change', () => {
+    if ($('forget-pairing').checked) $('pairing-key').value = '';
     controls();
   });
   $('settings-form').addEventListener('submit', (event) => {
@@ -263,6 +314,6 @@ if (bridge) {
       if (!busy) request('state').then((next) => {
         if (!busy) syncAdapters(next);
       }).catch((error) => message(error.message, true));
-    }, 2000);
+    }, 750);
   }).catch((error) => message(error.message, true));
 }

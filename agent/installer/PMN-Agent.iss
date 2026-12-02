@@ -1,5 +1,5 @@
 #ifndef AgentVersion
-  #define AgentVersion "1.2.0"
+  #define AgentVersion "1.3.0"
 #endif
 
 [Setup]
@@ -72,6 +72,8 @@ Type: files; Name: "{app}\agent.ini"
 Type: files; Name: "{app}\provision.ini"
 Type: files; Name: "{app}\settings.json"
 Type: files; Name: "{app}\settings.tmp"
+Type: files; Name: "{app}\leases.json"
+Type: files; Name: "{app}\leases.tmp"
 Type: files; Name: "{app}\agent.log"
 Type: files; Name: "{app}\agent.log.1"
 Type: files; Name: "{app}\webui\.settings.html"
