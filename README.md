@@ -4,6 +4,10 @@ PMN-Manager displays PC hardware metrics over Wi-Fi on the non-touch Waveshare E
 
 [Setup guide](PC_STATS.md) · [Windows installer](https://github.com/MaarekXL/PMN-Manager/releases/tag/windows-agent-v1.3.2) · [Debian and firmware backlog](agent/TODO-DEBIAN-FIRMWARE.md)
 
+![PMN firmware preview showing PC performance and local weather](docs/images/pmn-dashboard.png)
+
+*Firmware preview*
+
 ## Build on Debian
 
 Install Python 3 and its `venv` module, then run these commands from the repository root.
