@@ -1,5 +1,7 @@
 #include "pmn_admin.h"
 
+#include "weather_service.h"
+
 #include <Preferences.h>
 #include <WiFi.h>
 #include <esp_random.h>
@@ -105,7 +107,7 @@ String pageStart(bool signedIn)
     page.reserve(6144);
     page += FPSTR(kPageStart);
     if (signedIn) {
-        page += "<nav aria-label='Administration'><a href='/'>Overview</a><a href='/pcs'>PCs</a><a href='/network'>Wi-Fi</a>"
+        page += "<nav aria-label='Administration'><a href='/'>Overview</a><a href='/pcs'>PCs</a><a href='/network'>Wi-Fi</a><a href='/weather'>Weather</a>"
                 "<a href='/account'>Account</a><form method='post' action='/logout'>";
         addToken(page);
         page += "<button>Sign out</button></form></nav>";
@@ -300,23 +302,25 @@ void showPcs()
     }
     for (unsigned id = 0; id < kHostCount; ++id) {
         const AdminHost host = admin->host(id);
-        if (!host.seen && id > kLastAutomaticId && id != admin->selected) continue;
+        const bool selected = id == admin->selected;
+        if (!host.online && !selected && id != 0) continue;
+        const bool showSource = host.seen && (host.online || selected);
         page += "<article class='host'><div><h3>PC ";
         page += id;
-        if (host.seen) {
+        if (showSource) {
             page += " &middot; ";
             addEscaped(page, host.name);
         }
         page += host.online ? "</h3><p class='online'>" : "</h3><p class='offline'>";
         page += hostStatus(host);
-        if (id == admin->selected) {
+        if (selected) {
             page += " &middot; On display";
         }
         if (id == 0) page += " &middot; Default PC";
         else if (isAutomaticId(id)) page += " &middot; Automatic or fixed";
         else page += " &middot; Fixed only";
         page += "</p>";
-        if (host.seen) {
+        if (showSource) {
             page += "<p>Source IP: ";
             page += host.address.toString();
             page += " &middot; Last packet: ";
@@ -329,7 +333,7 @@ void showPcs()
             }
         }
         page += "</div>";
-        if (id != admin->selected && (host.seen || id == 0)) {
+        if (!selected) {
             page += "<form action='/select' method='post'>";
             addToken(page);
             page += "<button name='id' value='";
@@ -340,19 +344,15 @@ void showPcs()
     }
     page += "<a href='/pcs'>Refresh list</a></section>";
     page += "<section><h2>Automatic PC IDs</h2><p>Paired agents use PC1 through PC7. PC0 and PC8 through PC15 use fixed IDs.</p>";
-    if (!hasPasswordRecord || !passwordRecordReadable) {
-        page += "<p>Set an administrator password in <a href='/account'>Account</a> to manage the telemetry key.</p>";
-    } else {
-        const char *key = admin->telemetryKey();
-        if (*key) {
-            page += "<p>Copy this key into each paired agent's configuration.</p><details><summary>Show telemetry key</summary><code>";
-            page += key;
-            page += "</code></details><p>After replacing the key, update each paired agent.</p>";
-        }
-        page += "<form action='/pcs/telemetry-key' method='post'>";
-        addToken(page);
-        page += *key ? "<button>Replace telemetry key</button></form>" : "<button>Generate telemetry key</button></form>";
+    const char *key = admin->telemetryKey();
+    if (*key) {
+        page += "<p>Copy this key into each paired agent's configuration.</p><details><summary>Show telemetry key</summary><code>";
+        page += key;
+        page += "</code></details><p>After replacing the key, update each paired agent.</p>";
     }
+    page += "<form action='/pcs/telemetry-key' method='post'>";
+    addToken(page);
+    page += *key ? "<button>Replace telemetry key</button></form>" : "<button>Generate telemetry key</button></form>";
     page += "</section>";
     pageEnd(page);
 }
@@ -362,7 +362,7 @@ void selectHost()
     if (!requireAdmin(true)) return;
     const String input = web->arg("id");
     const unsigned id = input.toInt();
-    if (id >= kHostCount || input != String(id) || (id && id != admin->selected && !admin->host(id).seen)) {
+    if (id >= kHostCount || input != String(id) || (id && id != admin->selected && !admin->host(id).online)) {
         notice("Unknown PC", "Refresh the list and choose a telemetry source.", "/pcs", 400);
     } else if (!admin->selectHost(id)) {
         notice("Could not save your selection", "Try again.", "/pcs", 500);
@@ -476,6 +476,73 @@ void showAccount()
     pageEnd(page);
 }
 
+void addPlace(String &page, const WeatherPlace &place)
+{
+    addEscaped(page, place.name);
+    if (place.region[0] && std::strcmp(place.name, place.region) != 0) {
+        page += ", ";
+        addEscaped(page, place.region);
+    }
+    if (place.country[0] && std::strcmp(place.region, place.country) != 0) {
+        page += ", ";
+        addEscaped(page, place.country);
+    }
+}
+
+void showWeather()
+{
+    if (!requireAdmin()) return;
+    auto &weather = admin->weather;
+    const auto &view = weather.view();
+    String page = pageStart(true);
+    page += "<section><h2>Weather</h2>";
+    if (view.place.name[0]) {
+        page += "<p><strong>";
+        addPlace(page, view.place);
+        page += "</strong></p>";
+        switch (view.state) {
+        case WeatherState::Waiting: page += "<p>Waiting for the first update.</p>"; break;
+        case WeatherState::Stale: page += "<p>Showing the last available conditions.</p>"; break;
+        case WeatherState::Unavailable: page += "<p>Weather is currently unavailable.</p>"; break;
+        case WeatherState::Ready: page += "<p>Updates every 30 minutes.</p>"; break;
+        default: break;
+        }
+        page += "<form action='/weather/clear' method='post'>";
+        addToken(page);
+        page += "<button>Remove city</button></form>";
+    }
+    if (admin->setup) {
+        page += "<p><a href='/network'>Connect to Wi-Fi</a> to search for a city.</p>";
+    } else {
+        page += "<form action='/weather/search' method='post'>";
+        addToken(page);
+        page += "<label>City or postal code<input type=\"search\" name=\"city\" minlength=\"2\" maxlength=\"72\" required value=\"";
+        addEscaped(page, weather.query());
+        page += "\"></label><button>Search</button></form>";
+        if (weather.searchState() == WeatherService::SearchState::Working) {
+            page += "<p role='status'>Searching for cities…</p><script>setTimeout(()=>location.replace('/weather'),1200)</script>";
+        } else if (weather.searchState() == WeatherService::SearchState::Failed) {
+            page += "<p>City search is unavailable. Check the display's internet connection and try again.</p>";
+        } else if (weather.searchState() == WeatherService::SearchState::Done && !weather.placeCount()) {
+            page += "<p>No cities found.</p>";
+        }
+        for (unsigned index = 0; index < weather.placeCount(); ++index) {
+            page += "<article class='host'><p>";
+            addPlace(page, weather.place(index));
+            page += "</p><form action='/weather/select' method='post'>";
+            addToken(page);
+            page += "<input type='hidden' name='search' value='";
+            page += weather.searchId();
+            page += "'><button name='place' value='";
+            page += index;
+            page += "'>Use this city</button></form></article>";
+        }
+    }
+    page += "<p><a href='https://open-meteo.com/'>Open-Meteo</a> · Météo-France AROME and ARPEGE · "
+            "<a href='https://open-meteo.com/en/licence'>Data licence</a></p></section>";
+    pageEnd(page);
+}
+
 void changePassword()
 {
     if (!requireAdmin(true)) return;
@@ -526,9 +593,7 @@ void configureAdmin(WebServer &server, const AdminContext &context)
     web->on("/pcs", HTTP_GET, showPcs);
     web->on("/pcs/telemetry-key", HTTP_POST, [] {
         if (!requireAdmin(true)) return;
-        if (!hasPasswordRecord || !passwordRecordReadable) {
-            notice("Change the administrator password first", "Manage the password under Account.", "/account", 403);
-        } else if (!admin->rotateTelemetryKey()) {
+        if (!admin->rotateTelemetryKey()) {
             notice("Could not save the telemetry key", "Try again.", "/pcs", 500);
         } else {
             redirect("/pcs");
@@ -538,6 +603,28 @@ void configureAdmin(WebServer &server, const AdminContext &context)
     web->on("/network", HTTP_GET, showWifi);
     web->on("/network/scan", HTTP_POST, startScan);
     web->on("/network/join", HTTP_POST, joinWifi);
+    web->on("/weather", HTTP_GET, showWeather);
+    web->on("/weather/search", HTTP_POST, [] {
+        if (!requireAdmin(true)) return;
+        String query = web->arg("city");
+        query.trim();
+        if (admin->weather.search(query.c_str())) redirect("/weather");
+        else notice("City search unavailable", "Enter a city or postal code and check the display's Wi-Fi connection.", "/weather", 400);
+    });
+    web->on("/weather/select", HTTP_POST, [] {
+        if (!requireAdmin(true)) return;
+        const String index = web->arg("place");
+        const String search = web->arg("search");
+        const unsigned place = index.toInt();
+        const uint32_t searchId = search.toInt();
+        if (index == String(place) && search == String(searchId) && admin->weather.select(place, searchId)) redirect("/weather");
+        else notice("Could not save this city", "Search again and select a city from the results.", "/weather", 400);
+    });
+    web->on("/weather/clear", HTTP_POST, [] {
+        if (!requireAdmin(true)) return;
+        if (admin->weather.clear()) redirect("/weather");
+        else notice("Could not remove the city", "Try again.", "/weather", 500);
+    });
     web->on("/account", HTTP_GET, showAccount);
     web->on("/account/password", HTTP_POST, changePassword);
     web->on("/restart", HTTP_POST, [] {

@@ -15,7 +15,7 @@ In **Fixed** mode, use **PC ID** on a GPU card to set its ID or swap two local a
 
 ## Automatic PC IDs
 
-1. On an updated Waveshare display, set an administrator password under **Account** and generate a key under **PCs → Automatic PC IDs**.
+1. Sign in to the updated Waveshare portal and generate a key under **PCs → Automatic PC IDs**.
 2. In Windows **Settings**, enter the display address and paste the 32-character **Display pairing key**. In **Overview**, select **Automatic** and enable telemetry on each GPU you want to send. Click **Apply settings**.
 3. Check each card for **Confirmed** and its assigned ID. The display selects an available slot in PC1–PC7. PC0 is normally reserved for the main Debian PC, and PC8–PC15 are fixed IDs. Use the **PCs** portal to select which PC to display on the LCD.
 

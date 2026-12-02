@@ -10,17 +10,25 @@ Windows agent 1.3.0 supports automatic PC IDs. Versions through 1.2.0 use fixed 
 | PC1–PC7 | Automatic working slots for paired agents |
 | PC8–PC15 | Fixed IDs for existing or explicitly configured agents |
 
-The portal shows PC0–PC7 as its eight primary slots and lists higher IDs when used. PC0 stays with Debian while its fixed stream is active. Each enabled GPU that sends metrics needs one slot. Use the confirmed ID from the firmware reply and support the full 0–15 range for compatibility with fixed IDs and earlier firmware. The [reservation specification](TELEMETRY-LEASES.md) gives the allocation order.
+The portal lists active sources, the selected PC, and PC0. PC0 stays with Debian while its fixed stream is active. Each enabled GPU that sends metrics needs one slot. Use the confirmed ID from the firmware reply and support the full 0–15 range for compatibility with fixed IDs and earlier firmware. The [reservation specification](TELEMETRY-LEASES.md) gives the allocation order.
 
 The firmware retains a reservation while it receives samples and frees it after 10 seconds of silence. After a display reboot, it starts with an empty slot table and a new boot nonce. A returning GPU can reclaim its last saved automatic ID when free. Until a new acknowledgement arrives, Windows can show the last assigned ID as a historical value.
 
-## Windows changes
+## Windows agent 1.3.0
 
 - Add per-GPU `Fixed` and `Automatic` modes in the settings UI. Preserve existing fixed IDs when migrating `settings.json` or importing an older installation. Keep the existing UDP v1 path for fixed mode. Let users choose between automatic mode and a deliberate fixed configuration for older firmware.
 - Use one stable client identity per enabled GPU. Persist a random installation UUID and combine it with the adapter's existing `hardware_key`, such as the PCI address and hardware IDs. One suitable representation is the first 32 lowercase hexadecimal characters of SHA-256 over `pmn-windows:<installation UUID>:<hardware key>` encoded as UTF-8. Use a reserved key such as `system` for telemetry without a GPU. Preserve assignments when GPU enumeration order changes.
-- In the display portal, set an administrator password under **Account** and generate a key under **PCs → Automatic PC IDs**. Enter that key in Windows settings and store it per user with Windows Credential Manager or user-scoped DPAPI. Keep the key out of the command line, logs and diagnostic exports. The local portal uses HTTP and UDP telemetry remains readable on the network. [Microsoft DPAPI documentation](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata)
+- Sign in to the display portal and generate a key under **PCs → Automatic PC IDs**. Enter that key in Windows settings and store it per user with Windows Credential Manager or user-scoped DPAPI. Keep the key out of the command line, logs and diagnostic exports. The local portal uses HTTP and UDP telemetry remains readable on the network. [Microsoft DPAPI documentation](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata)
 - Keep collection in `windows_stats.py` and place discovery, signing and reply handling in the sender. `windows_profile.py` owns the persisted GPU mode and `windows_desktop.py` can display the confirmed assignment for each GPU. Use **Confirmed** after an accepted reply and **Unconfirmed** after a timeout. Display occupied and exhausted slots separately. Automatic mode should retry discovery on an old, unreachable or unpaired display without transmitting a fixed-ID packet.
 - Create one IPv4 UDP socket to the configured display and reuse it across samples. Use the same socket for discovery, telemetry and replies. Accept replies from the configured endpoint, compare HMACs in constant time, cap the wait for replies and let Pause and Exit cancel pending waits. Start with one batch per second. Fixed-mode sending keeps its existing behavior and status.
+
+## One slot per Windows PC
+
+In version 1.3.0, leave **Send telemetry** enabled on the chosen GPU only and click **Apply settings**. The other reservations expire after ten seconds. The selected PC and PC0 can still appear as **Offline** in the display portal.
+
+For the next agent update, make **GPU to display** a single choice. Store the PC ID mode and the fixed ID at PC level. Send one sample per interval with system metrics and metrics from the selected GPU. If that GPU is unavailable, keep sending system metrics for the same PC and omit GPU metrics.
+
+Use one persistent automatic client ID per agent installation. When migrating a profile with multiple enabled GPUs, let the user choose one and reuse that GPU's existing client ID as the persistent PC ID so its reservation can carry over. Changing the selected GPU later should keep the same client ID and confirmed slot. The existing UDP format supports this behavior.
 
 ## Wire format
 
@@ -58,7 +66,7 @@ c11e43a06ab782629e2eb1fa53b4bb600bf4728f4007dc2262aec916e1986906
 0461d9658cb2838bac1b943251a4ec4f951def45f0f4be9d39fe740022600ffb
 ```
 
-## Acceptance checks
+## Acceptance checks for version 1.3.0
 
 - With Debian actively sending on PC0 and two free slots, start Windows with two enabled GPUs in automatic mode. Each GPU receives a different confirmed ID and appears in **PCs**. Change enumeration order and confirm that the same identities renew their existing reservations.
 - Start two paired agents at the same time. Each gets distinct IDs. When PC1–PC7 are occupied, show an exhausted automatic pool even when PC8–PC15 are free. Recover after an occupant stops and its lease expires.

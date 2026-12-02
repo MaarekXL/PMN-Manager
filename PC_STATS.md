@@ -6,16 +6,22 @@ English PC dashboard for the original non-touch Waveshare ESP32-S3-LCD-4.3.
 
 Follow the [Debian build instructions](README.md#build-on-debian). PlatformIO builds the `pc_stats` environment by default. Save a full flash backup before uploading a new firmware to a previously configured board.
 
-The display reads the Wi-Fi profile from Keryx Display if one exists. On a new board, join the `PMN-MANAGER-xxxxxx` network using the information shown on the display. Once it is connected to your LAN, open the address assigned by your router and go to **PCs** to choose a source. The address also appears in the serial log. The selection survives restarts. PC `0` is selected by default. If it stops reporting for ten seconds, the display shows `OFFLINE` until that PC returns or you select another one. The 24-hour `HH:MM` clock takes its time from the selected PC and keeps ticking between reports.
+The display reads the Wi-Fi profile from Keryx Display if one exists. On a new board, join the `PMN-MANAGER-xxxxxx` network using the information shown on the display. Open the IP address at the top of the screen and go to **PCs** to choose a source. The selection survives restarts. PC `0` is selected by default. If it stops reporting for ten seconds, the display shows `OFFLINE` until that PC returns or you select another one. The 24-hour `HH:MM` clock takes its time from the selected PC and keeps ticking between reports.
 
 ## Administration
 
 Open the display's LAN address. On the setup access point, open `http://192.168.4.1/`. The initial web username and password are both `root`. The access point password is displayed on the screen.
 
 - **Overview** shows the network, display status and selected PC, and lets you restart the display.
-- **PCs** lists agents as they send valid telemetry. It shows each PC's status, source IP and time since its last packet. Select **Show on display** to change the active PC. **Waiting for first packet** means the display has not received telemetry from that ID since boot. Give every agent a unique ID.
+- **PCs** lists live telemetry sources, PC0, and the selected PC. **Refresh list** hides other entries after ten seconds without telemetry. Select **Show on display** to change the active PC. Give every reporting source a unique ID.
 - **Wi-Fi** scans for nearby 2.4 GHz networks. Select a result or enter a hidden network name manually, then enter its password. The display restarts to test the connection and only replaces its saved network if the test succeeds. If the test fails, it tries the previous network and falls back to the setup access point when it cannot connect.
 - **Account** changes the web password and ends the current session. Sign out from the navigation bar when finished.
+
+## Weather
+
+Sign in to the display portal and open **Weather**. Search for a city or postal code, then choose the result with the correct region and country. The display saves the city and refreshes the conditions every 30 minutes over the internet, including while the selected PC is offline. The screen shows the weather icon, outside temperature in °C and city name. When an update fails, it keeps the last reading and marks it as such.
+
+The display uses HTTPS and network time for certificate validation. **Remove city** disables weather updates. Conditions use Météo-France AROME and ARPEGE models via the Open-Meteo public API for non-commercial use. [Open-Meteo](https://open-meteo.com/en/docs/meteofrance-api)
 
 ## Flash the existing Waveshare board
 
@@ -88,7 +94,7 @@ Set `PC_STATS_GPU_SLOTS` in `/etc/pc-stats-agent.conf` to persist a GPU map. Upd
 
 ### Automatic IDs and delivery confirmation
 
-On the updated Waveshare, set an administrator password under **Account**, then generate a telemetry key under **PCs → Automatic PC IDs**. Copy the key over a trusted connection and store it in a protected file. The administration portal uses HTTP on the local network.
+Sign in to the Waveshare portal and generate a telemetry key under **PCs → Automatic PC IDs**. Copy the key over a trusted connection and store it in a protected file. The administration portal uses HTTP on the local network.
 
 Pass the key with `--key-file /path/to/telemetry.key` for an interactive run. For systemd, save the key as `/etc/pmn-manager/telemetry.key` with mode `0600` and add this drop-in with `sudo systemctl edit pc-stats-agent.service`.
 

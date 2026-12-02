@@ -5,6 +5,8 @@
 
 namespace pc_stats {
 
+class WeatherService;
+
 struct WifiProfile {
     char ssid[33] = {};
     char password[65] = {};
@@ -37,6 +39,7 @@ struct AdminContext {
     void (*requestRestart)();
     const char *(*telemetryKey)();
     bool (*rotateTelemetryKey)();
+    WeatherService &weather;
 };
 
 void configureAdmin(WebServer &server, const AdminContext &context);

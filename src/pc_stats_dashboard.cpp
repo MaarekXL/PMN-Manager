@@ -7,6 +7,7 @@
 #include <lvgl.h>
 
 #include "dashboard_clock.h"
+#include "weather_data.h"
 
 extern "C" {
 LV_FONT_DECLARE(pmn_wordmark)
@@ -27,8 +28,10 @@ constexpr uint32_t kCyan = 0x22E5EA;
 constexpr uint32_t kText = 0xEDEFF3;
 constexpr uint32_t kMuted = 0xB9C9D8;
 constexpr uint32_t kBackground = 0x060A18;
-constexpr uint32_t kCpuPanel = 0x1C0912;
-constexpr uint32_t kGpuPanel = 0x061924;
+constexpr uint32_t kPerformancePanel = 0x180C16;
+constexpr uint32_t kWeatherPanel = 0x071D2D;
+constexpr uint32_t kSun = 0xFFC64A;
+constexpr uint32_t kCloud = 0x9DECF5;
 constexpr uint32_t kPanel = 0x091524;
 constexpr uint32_t kOutline = 0x577793;
 constexpr uint32_t kTrack = 0x284058;
@@ -61,15 +64,16 @@ struct Chart {
 struct Processor {
     lv_obj_t *name;
     lv_obj_t *temperature;
-    lv_obj_t *unit;
     lv_obj_t *load;
     Chart history;
 };
 
 Processor cpu, gpu;
 Gauge ram, vram, disk;
-lv_obj_t *storageCapacity, *downloadLabel, *uploadLabel, *clockLabel, *statusLabel;
-lv_obj_t *batteryIconLabel, *batteryPercentLabel, *acLabel, *setupCard, *setupHelp;
+lv_obj_t *storageCapacity, *downloadLabel, *uploadLabel, *clockLabel, *addressLabel, *statusLabel;
+lv_obj_t *batteryIconLabel, *batteryPercentLabel, *noBatteryIndicator, *acLabel, *setupCard, *setupHelp;
+lv_obj_t *weatherIconObject, *weatherTemperature, *weatherCity, *weatherStatus;
+WeatherIcon displayedWeatherIcon = WeatherIcon::None;
 DashboardClock dashboardClock;
 int displayedMinute = -1;
 bool wasOnline = false;
@@ -210,17 +214,15 @@ Chart chart(lv_obj_t *parent, int x, int y, int width, int height, uint32_t acce
     return {object, lv_chart_add_series(object, color(accent), LV_CHART_AXIS_PRIMARY_Y)};
 }
 
-Processor addProcessor(lv_obj_t *screen, int x, const char *title, uint32_t accent, uint32_t fill)
+Processor addProcessor(lv_obj_t *card, int y, const char *title, uint32_t accent)
 {
-    auto *card = panel(screen, x, 70, 386, 230, fill, accent, 2);
-    label(card, 14, 13, title, &pmn_processor, accent);
-    flat(card, 116, 12, 1, 26, kOutline);
-    auto *name = label(card, 130, 16, "--", &pmn_body, kText, 238);
-    auto *temperature = label(card, 15, 62, "--", &pmn_temperature);
-    auto *unit = label(card, 142, 71, "°C", &pmn_clock);
-    flat(card, 242, 66, 1, 79, kOutline);
-    auto *load = label(card, 245, 87, "--%", &pmn_load, kText, 133, LV_TEXT_ALIGN_CENTER);
-    return {name, temperature, unit, load, chart(card, 16, 161, 350, 52, accent)};
+    label(card, 16, y + 4, title, &pmn_processor, accent);
+    flat(card, 99, y + 3, 1, 28, kOutline);
+    auto *name = label(card, 111, y + 8, "--", &pmn_body, kText, 169);
+    auto *temperature = label(card, 285, y + 2, "--", &pmn_load, kText, 108, LV_TEXT_ALIGN_CENTER);
+    flat(card, 393, y + 3, 1, 28, kOutline);
+    auto *load = label(card, 396, y + 2, "--%", &pmn_load, kText, 96, LV_TEXT_ALIGN_CENTER);
+    return {name, temperature, load, chart(card, 16, y + 40, 464, 34, accent)};
 }
 
 lv_obj_t *tile(lv_obj_t *screen, int x, const char *title, uint32_t accent)
@@ -241,14 +243,8 @@ Gauge addCapacity(lv_obj_t *screen, int x, const char *title, uint32_t accent)
 void setProcessor(const Processor &processor, const char *name, float load, float temp, bool fresh)
 {
     setText(processor.name, name[0] ? name : "--");
-    char reading[12] = "--";
-    if (temp > -100) snprintf(reading, sizeof(reading), "%.0f", temp);
-    if (std::strcmp(lv_label_get_text(processor.temperature), reading) != 0) {
-        setText(processor.temperature, reading);
-        const auto unitX = 15 + textWidth(reading, &pmn_temperature) + 2;
-        lv_obj_set_x(processor.unit, unitX);
-    }
-    setHidden(processor.unit, temp <= -100);
+    if (temp > -100) formatted(processor.temperature, "%.0f°C", temp);
+    else setText(processor.temperature, "--");
     if (load >= 0) formatted(processor.load, "%.0f%%", load);
     else setText(processor.load, "--%");
     if (fresh) {
@@ -310,6 +306,139 @@ const char *batteryIcon(float percent)
     return LV_SYMBOL_BATTERY_EMPTY;
 }
 
+void drawNoBattery(lv_event_t *event)
+{
+    auto *layer = lv_event_get_layer(event);
+    lv_area_t bounds;
+    lv_obj_get_coords(lv_event_get_target_obj(event), &bounds);
+    const int x = bounds.x1;
+    const int y = bounds.y1;
+
+    lv_draw_rect_dsc_t battery;
+    lv_draw_rect_dsc_init(&battery);
+    battery.bg_opa = LV_OPA_TRANSP;
+    battery.border_color = color(kMuted);
+    battery.border_width = 2;
+    battery.radius = 3;
+    const lv_area_t body{x + 2, y + 8, x + 27, y + 22};
+    lv_draw_rect(layer, &battery, &body);
+
+    battery.bg_opa = LV_OPA_COVER;
+    battery.bg_color = color(kMuted);
+    battery.border_width = 0;
+    battery.radius = 1;
+    const lv_area_t terminal{x + 28, y + 12, x + 30, y + 18};
+    lv_draw_rect(layer, &battery, &terminal);
+
+    lv_draw_line_dsc_t slash;
+    lv_draw_line_dsc_init(&slash);
+    slash.p1 = {x + 5, y + 26};
+    slash.p2 = {x + 28, y + 4};
+    slash.round_start = slash.round_end = 1;
+    slash.color = color(kBackground);
+    slash.width = 5;
+    lv_draw_line(layer, &slash);
+    slash.color = color(kMuted);
+    slash.width = 2;
+    lv_draw_line(layer, &slash);
+}
+
+struct WeatherPainter {
+    lv_layer_t *layer;
+    lv_area_t bounds;
+
+    void round(int x, int y, int width, int height, uint32_t ink) const
+    {
+        lv_draw_rect_dsc_t shape;
+        lv_draw_rect_dsc_init(&shape);
+        shape.radius = LV_RADIUS_CIRCLE;
+        shape.bg_color = color(ink);
+        lv_area_t area{bounds.x1 + x, bounds.y1 + y, bounds.x1 + x + width - 1, bounds.y1 + y + height - 1};
+        lv_draw_rect(layer, &shape, &area);
+    }
+
+    void circle(int x, int y, int radius, uint32_t ink) const
+    {
+        round(x - radius, y - radius, 2 * radius, 2 * radius, ink);
+    }
+
+    void line(int x1, int y1, int x2, int y2, int width, uint32_t ink) const
+    {
+        lv_draw_line_dsc_t shape;
+        lv_draw_line_dsc_init(&shape);
+        shape.color = color(ink);
+        shape.width = width;
+        shape.round_start = shape.round_end = 1;
+        shape.p1 = {bounds.x1 + x1, bounds.y1 + y1};
+        shape.p2 = {bounds.x1 + x2, bounds.y1 + y2};
+        lv_draw_line(layer, &shape);
+    }
+
+    void sun(int x, int y) const
+    {
+        circle(x, y, 20, kSun);
+        constexpr int rays[][4] = {{0,-29,0,-36}, {20,-20,26,-26}, {29,0,36,0}, {20,20,26,26},
+                                   {0,29,0,36}, {-20,20,-26,26}, {-29,0,-36,0}, {-20,-20,-26,-26}};
+        for (const auto &ray : rays) line(x + ray[0], y + ray[1], x + ray[2], y + ray[3], 5, kSun);
+    }
+
+    void moon(int x, int y) const
+    {
+        circle(x, y, 25, kCloud);
+        circle(x + 13, y - 10, 23, kWeatherPanel);
+    }
+
+    void cloud(int x, int y) const
+    {
+        round(x, y, 86, 33, kCloud);
+        circle(x + 36, y + 4, 23, kCloud);
+        circle(x + 63, y + 10, 16, kCloud);
+    }
+};
+
+void drawWeatherIcon(lv_event_t *event)
+{
+    WeatherPainter icon{lv_event_get_layer(event), {}};
+    lv_obj_get_coords(lv_event_get_target_obj(event), &icon.bounds);
+    switch (displayedWeatherIcon) {
+    case WeatherIcon::Sun: icon.sun(70, 47); break;
+    case WeatherIcon::Moon: icon.moon(70, 47); break;
+    case WeatherIcon::PartlyCloudy:
+        icon.sun(92, 40);
+        icon.cloud(20, 52);
+        break;
+    case WeatherIcon::PartlyCloudyNight:
+        icon.moon(91, 33);
+        icon.cloud(20, 52);
+        break;
+    case WeatherIcon::Cloud: icon.cloud(27, 38); break;
+    case WeatherIcon::Fog:
+        icon.cloud(27, 30);
+        icon.line(23, 73, 113, 73, 4, kMuted);
+        icon.line(36, 84, 105, 84, 4, kMuted);
+        break;
+    case WeatherIcon::Rain:
+        icon.cloud(27, 28);
+        for (int x : {49, 71, 93}) icon.line(x + 5, 68, x - 3, 86, 5, kCyan);
+        break;
+    case WeatherIcon::Snow:
+        icon.cloud(27, 28);
+        for (int x : {49, 71, 93}) {
+            icon.line(x - 5, 78, x + 5, 78, 3, kText);
+            icon.line(x - 3, 74, x + 3, 82, 3, kText);
+            icon.line(x + 3, 74, x - 3, 82, 3, kText);
+        }
+        break;
+    case WeatherIcon::Storm:
+        icon.cloud(27, 25);
+        icon.line(76, 62, 64, 77, 5, kSun);
+        icon.line(64, 77, 77, 76, 5, kSun);
+        icon.line(77, 76, 68, 91, 5, kSun);
+        break;
+    case WeatherIcon::None: break;
+    }
+}
+
 } // namespace
 
 void createDashboard()
@@ -321,24 +450,38 @@ void createDashboard()
 
     auto *mark = lv_image_create(screen);
     lv_image_set_src(mark, &kPmnMark);
-    lv_obj_set_pos(mark, 14, 4);
-    flat(screen, 77, 9, 1, 40, kOutline);
-    label(screen, 91, 10, "PMN-Manager", &pmn_wordmark);
-    flat(screen, 455, 9, 1, 40, kOutline);
-    clockLabel = label(screen, 466, 16, "--:--", &pmn_clock, kText, 102, LV_TEXT_ALIGN_CENTER);
-    flat(screen, 578, 13, 1, 31, kOutline);
-    statusLabel = label(screen, 580, 20, "OFFLINE", &pmn_heading, kRed, 100, LV_TEXT_ALIGN_CENTER);
-    flat(screen, 681, 13, 1, 31, kOutline);
-    batteryIconLabel = label(screen, 686, 15, "", &lv_font_montserrat_24, kCyan);
-    batteryPercentLabel = label(screen, 717, 20, "", &pmn_readout, kText, 59, LV_TEXT_ALIGN_CENTER);
-    acLabel = label(screen, 777, 15, LV_SYMBOL_CHARGE, &lv_font_montserrat_24, kRed);
+    lv_obj_set_pos(mark, 69, 4);
+    label(screen, 131, 18, "PMN", &pmn_wordmark);
+    flat(screen, 266, 9, 1, 40, kOutline);
+    clockLabel = label(screen, 303, 6, "--:--", &pmn_clock, kText, 194, LV_TEXT_ALIGN_CENTER);
+    addressLabel = label(screen, 303, 32, "--", &pmn_readout, kMuted, 194, LV_TEXT_ALIGN_CENTER);
+    flat(screen, 533, 9, 1, 40, kOutline);
+    statusLabel = label(screen, 609, 20, "OFFLINE", &pmn_heading, kRed, 114, LV_TEXT_ALIGN_CENTER);
+    batteryIconLabel = label(screen, 662, 15, "", &lv_font_montserrat_24, kCyan);
+    batteryPercentLabel = label(screen, 694, 20, "", &pmn_readout, kText, 59, LV_TEXT_ALIGN_CENTER);
+    noBatteryIndicator = flat(screen, 700, 14, 33, 31, kBackground);
+    lv_obj_add_event_cb(noBatteryIndicator, drawNoBattery, LV_EVENT_DRAW_MAIN_END, nullptr);
+    setHidden(noBatteryIndicator, true);
+    acLabel = label(screen, 756, 15, LV_SYMBOL_CHARGE, &lv_font_montserrat_24, kRed);
     setHidden(acLabel, true);
     flat(screen, 8, 58, 784, 1, kOutline);
     flat(screen, 8, 58, 49, 1, kRed);
     flat(screen, 743, 58, 49, 1, kCyan);
 
-    cpu = addProcessor(screen, 8, "CPU", kRed, kCpuPanel);
-    gpu = addProcessor(screen, 406, "GPU", kCyan, kGpuPanel);
+    auto *performance = panel(screen, 8, 70, 500, 230, kPerformancePanel, kRed, 2);
+    label(performance, 16, 12, "PERFORMANCE", &pmn_heading, kRed);
+    cpu = addProcessor(performance, 41, "CPU", kRed);
+    flat(performance, 14, 124, 472, 1, kOutline);
+    gpu = addProcessor(performance, 135, "GPU", kCyan);
+
+    auto *weather = panel(screen, 518, 70, 274, 230, kWeatherPanel, kCyan, 2);
+    label(weather, 16, 12, "WEATHER", &pmn_heading, kCyan);
+    label(weather, 119, 10, "Open-Meteo", &pmn_body, kMuted, 136, LV_TEXT_ALIGN_RIGHT);
+    weatherIconObject = flat(weather, 66, 36, 142, 99, kWeatherPanel);
+    lv_obj_add_event_cb(weatherIconObject, drawWeatherIcon, LV_EVENT_DRAW_MAIN_END, nullptr);
+    weatherTemperature = label(weather, 10, 144, "", &pmn_temperature, kText, 254, LV_TEXT_ALIGN_CENTER);
+    weatherCity = label(weather, 10, 197, "", &pmn_body, kText, 254, LV_TEXT_ALIGN_CENTER);
+    weatherStatus = label(weather, 12, 109, "Set city in Weather", &pmn_body, kMuted, 250, LV_TEXT_ALIGN_CENTER);
     ram = addCapacity(screen, 8, "RAM", kRed);
     vram = addCapacity(screen, 206, "VRAM", kCyan);
     auto *storage = tile(screen, 404, "STORAGE", kRed);
@@ -359,15 +502,16 @@ void createDashboard()
     for (Chart item : {cpu.history, gpu.history}) {
         lv_chart_set_all_values(item.object, item.series, LV_CHART_POINT_NONE);
     }
-    setHidden(cpu.unit, true);
-    setHidden(gpu.unit, true);
 }
 
 void showSetup(const char *networkName, const char *password, const char *address)
 {
-    formatted(setupHelp, "Join %s\nPassword: %s\nOpen http://%s", networkName, password, address);
+    formatted(setupHelp, "Join %s\nPassword: %s\nOpen the address above in your browser.", networkName, password);
+    setText(addressLabel, address);
     setHidden(setupCard, false);
     setText(statusLabel, "SETUP");
+    lv_obj_set_x(statusLabel, 609);
+    setHidden(noBatteryIndicator, true);
     lv_obj_set_style_text_color(statusLabel, color(kCyan), 0);
 }
 
@@ -376,7 +520,39 @@ bool dashboardClockDue(uint64_t nowMs)
     return dashboardClock.minute(nowMs) != displayedMinute;
 }
 
-void updateDashboard(unsigned id, const Sample *sample, bool online, bool fresh, uint64_t nowMs)
+void updateDashboardWeather(const WeatherView &weather)
+{
+    if (displayedWeatherIcon != weather.icon) {
+        displayedWeatherIcon = weather.icon;
+        lv_obj_invalidate(weatherIconObject);
+    }
+    if (weather.icon != WeatherIcon::None) formatted(weatherTemperature, "%d°C", static_cast<int>(std::lround(weather.temperature)));
+    else setText(weatherTemperature, "");
+    setText(weatherCity, weather.place.name);
+
+    switch (weather.state) {
+    case WeatherState::Unconfigured: setText(weatherStatus, "Set city in Weather"); break;
+    case WeatherState::Waiting: setText(weatherStatus, "Waiting for weather"); break;
+    case WeatherState::Unavailable: setText(weatherStatus, "Weather unavailable"); break;
+    case WeatherState::Stale: setText(weatherStatus, "Last known"); break;
+    case WeatherState::Ready: setText(weatherStatus, ""); break;
+    }
+    const bool stale = weather.state == WeatherState::Stale;
+    lv_obj_set_y(weatherStatus, stale ? 126 : 109);
+    lv_obj_set_y(weatherTemperature, stale ? 153 : 144);
+    lv_obj_set_y(weatherCity, stale ? 203 : 197);
+}
+
+void updateDashboardClock(uint64_t nowMs)
+{
+    const int minute = dashboardClock.minute(nowMs);
+    if (minute == displayedMinute) return;
+    displayedMinute = minute;
+    if (minute < 0) setText(clockLabel, "--:--");
+    else formatted(clockLabel, "%02d:%02d", minute / 60, minute % 60);
+}
+
+void updateDashboard(unsigned id, const Sample *sample, bool online, const char *address, bool fresh, uint64_t nowMs)
 {
     static const Sample empty;
     const Sample &data = online && sample ? *sample : empty;
@@ -390,25 +566,26 @@ void updateDashboard(unsigned id, const Sample *sample, bool online, bool fresh,
     wasOnline = online;
     previousHost = id;
     setHidden(setupCard, true);
+    setText(addressLabel, address && *address ? address : "--");
     setText(statusLabel, online ? "ONLINE" : "OFFLINE");
+    const bool batteryReported = data.hasBattery || data.battery >= 0;
+    const bool noBattery = online && !batteryReported;
+    lv_obj_set_x(statusLabel, batteryReported ? 544 : noBattery ? 586 : 609);
     const auto statusColor = color(online ? kCyan : kRed);
     if (!lv_color_eq(lv_obj_get_style_text_color(statusLabel, LV_PART_MAIN), statusColor)) {
         lv_obj_set_style_text_color(statusLabel, statusColor, 0);
     }
 
-    const int minute = dashboardClock.minute(nowMs);
-    if (minute != displayedMinute) {
-        displayedMinute = minute;
-        if (minute < 0) setText(clockLabel, "--:--");
-        else formatted(clockLabel, "%02d:%02d", minute / 60, minute % 60);
-    }
-    if (data.battery >= 0) {
+    updateDashboardClock(nowMs);
+    if (batteryReported) {
         setText(batteryIconLabel, batteryIcon(data.battery));
-        formatted(batteryPercentLabel, "%.0f%%", data.battery);
+        if (data.battery >= 0) formatted(batteryPercentLabel, "%.0f%%", data.battery);
+        else setText(batteryPercentLabel, "--%");
     } else {
         setText(batteryIconLabel, "");
         setText(batteryPercentLabel, "");
     }
+    setHidden(noBatteryIndicator, !noBattery);
     setHidden(acLabel, !data.onAc);
 
     setProcessor(cpu, data.cpu, data.cpuLoad, data.cpuTemp, fresh);

@@ -20,6 +20,7 @@
 #include "pmn_admin.h"
 #include "telemetry_auth.h"
 #include "telemetry_slots.h"
+#include "weather_service.h"
 
 namespace {
 using namespace pc_stats;
@@ -49,6 +50,7 @@ struct Host {
 Host hosts[kHostCount];
 TelemetrySlots slots;
 TelemetryAuth telemetryAuth;
+WeatherService weather;
 WiFiUDP udp;
 DNSServer dns;
 WebServer web(80);
@@ -59,12 +61,14 @@ bool udpReady = false;
 bool renderedOnline = false;
 bool needsRender = true;
 bool samplePending = false;
+bool weatherNeedsRender = false;
 uint32_t renderedAt = 0;
 uint32_t disconnectedAt = 0;
 uint32_t lastRetryAt = 0;
 uint32_t restartAt = 0;
 WifiChange wifiChange = WifiChange::None;
 String deviceName;
+IPAddress displayAddress;
 
 void copyText(JsonVariantConst value, char *out, size_t capacity)
 {
@@ -125,6 +129,7 @@ bool decodePacket(const char *packet, size_t size, unsigned &id, Sample &sample,
     sample.download = readNumber(network["rx"], 0, 1'000'000);
     sample.upload = readNumber(network["tx"], 0, 1'000'000);
     sample.battery = readNumber(battery["pct"], 0, 100);
+    sample.hasBattery = battery.is<JsonObjectConst>();
     sample.onAc = battery["ac"].is<bool>() && battery["ac"].as<bool>();
     sample.fan = readNumber(document["fan"], 0, 100'000);
     sample.uptime = document["uptime"].is<uint32_t>() ? document["uptime"].as<uint32_t>() : 0;
@@ -365,20 +370,24 @@ void startStation()
     telemetryAuth.load();
     stationConnected = true;
     WiFi.setAutoReconnect(true);
-    const String displayAddress = WiFi.localIP().toString();
+    displayAddress = WiFi.localIP();
     MDNS.begin(deviceName.c_str());
     MDNS.addService("http", "tcp", 80);
     web.begin();
     udpReady = udp.begin(kTelemetryPort) != 0;
     lastRetryAt = millis();
     needsRender = true;
-    Serial.printf("PMN-Manager: http://%s/ | UDP %u\n", displayAddress.c_str(), kTelemetryPort);
+    Serial.printf("PMN-Manager: http://%s/ | UDP %u\n", displayAddress.toString().c_str(), kTelemetryPort);
 }
 
 void maintainWifi(uint32_t now)
 {
     if (WiFi.status() == WL_CONNECTED) {
         if (!stationConnected) startStation();
+        else if (const IPAddress address = WiFi.localIP(); address != displayAddress) {
+            displayAddress = address;
+            needsRender = true;
+        }
         if (!udpReady && now - lastRetryAt >= kWifiRetryMs) {
             udpReady = udp.begin(kTelemetryPort) != 0;
             lastRetryAt = now;
@@ -387,6 +396,7 @@ void maintainWifi(uint32_t now)
     }
     if (stationConnected) {
         stationConnected = false;
+        displayAddress = IPAddress();
         udpReady = false;
         disconnectedAt = now;
         lastRetryAt = now;
@@ -423,11 +433,12 @@ void setup()
         settings.end();
     }
     initDisplayHardware(kPmnDisplay);
+    weather.load();
     ESP_ERROR_CHECK(esp_lv_adapter_lock(-1));
     createDashboard();
     esp_lv_adapter_unlock();
     static const AdminContext admin{portal, deviceName, selected, wifiChange, adminHost, selectHost, requestRestart,
-                                    [] { return telemetryAuth.key(); }, [] { return telemetryAuth.rotate(); }};
+                                    [] { return telemetryAuth.key(); }, [] { return telemetryAuth.rotate(); }, weather};
     configureAdmin(web, admin);
     if (connectWifi()) startStation();
     else startSetup();
@@ -438,23 +449,38 @@ void loop()
     if (portal) {
         dns.processNextRequest();
         web.handleClient();
+        weatherNeedsRender |= weather.poll(millis(), false);
+        const uint64_t clockNowMs = static_cast<uint64_t>(esp_timer_get_time()) / 1000;
+        if ((dashboardClockDue(clockNowMs) || weatherNeedsRender) && esp_lv_adapter_lock(100) == ESP_OK) {
+            updateDashboardClock(clockNowMs);
+            if (weatherNeedsRender) updateDashboardWeather(weather.view());
+            weatherNeedsRender = false;
+            esp_lv_adapter_unlock();
+        }
     } else {
         maintainWifi(millis());
         if (stationConnected) web.handleClient();
         if (udpReady && readTelemetry()) samplePending = true;
         const uint32_t now = millis();
+        weatherNeedsRender |= weather.poll(now, stationConnected);
         const uint64_t clockNowMs = static_cast<uint64_t>(esp_timer_get_time()) / 1000;
         const Host &host = hosts[selected];
         const bool online = stationConnected && slots.active(selected, now);
         const bool refreshDue = samplePending && now - renderedAt >= kDashboardRefreshMs;
         needsRender |= online != renderedOnline;
-        if (!portal && (needsRender || refreshDue || dashboardClockDue(clockNowMs)) && esp_lv_adapter_lock(100) == ESP_OK) {
-            updateDashboard(selected, host.seen ? &host.latest : nullptr, online, online && samplePending, clockNowMs);
+        const bool updatePc = needsRender || refreshDue || dashboardClockDue(clockNowMs);
+        if (!portal && (updatePc || weatherNeedsRender) && esp_lv_adapter_lock(100) == ESP_OK) {
+            if (updatePc) {
+                const String address = displayAddress != IPAddress() ? displayAddress.toString() : String();
+                updateDashboard(selected, host.seen ? &host.latest : nullptr, online, address.c_str(), online && samplePending, clockNowMs);
+                renderedOnline = online;
+                renderedAt = now;
+                samplePending = false;
+                needsRender = false;
+            }
+            if (weatherNeedsRender) updateDashboardWeather(weather.view());
+            weatherNeedsRender = false;
             esp_lv_adapter_unlock();
-            renderedOnline = online;
-            renderedAt = now;
-            samplePending = false;
-            needsRender = false;
         }
     }
     const uint32_t now = millis();

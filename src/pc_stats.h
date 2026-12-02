@@ -4,6 +4,8 @@
 
 namespace pc_stats {
 
+struct WeatherView;
+
 constexpr uint16_t kTelemetryPort = 42100;
 constexpr uint32_t kTimeoutMs = 10'000;
 constexpr unsigned kHostCount = 16;
@@ -32,6 +34,7 @@ struct Sample {
     float upload = -1;
     float battery = -1;
     float fan = -1;
+    bool hasBattery = false;
     bool onAc = false;
     uint32_t uptime = 0;
 };
@@ -39,6 +42,8 @@ struct Sample {
 void createDashboard();
 void showSetup(const char *network, const char *password, const char *address);
 bool dashboardClockDue(uint64_t nowMs);
-void updateDashboard(unsigned id, const Sample *sample, bool online, bool fresh, uint64_t nowMs);
+void updateDashboardClock(uint64_t nowMs);
+void updateDashboardWeather(const WeatherView &weather);
+void updateDashboard(unsigned id, const Sample *sample, bool online, const char *address, bool fresh, uint64_t nowMs);
 
 } // namespace pc_stats

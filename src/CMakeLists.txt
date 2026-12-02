@@ -5,6 +5,7 @@ idf_component_register(SRCS
     "pc_stats_main.cpp"
     "pmn_admin.cpp"
     "telemetry_auth.cpp"
+    "weather_service.cpp"
     "fonts/pmn_body.c"
     "fonts/pmn_clock.c"
     "fonts/pmn_heading.c"
