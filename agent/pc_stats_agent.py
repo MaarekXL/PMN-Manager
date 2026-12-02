@@ -478,13 +478,14 @@ def main():
     parser.add_argument('--interval', type=float, default=1.0, help='Seconds between updates')
     parser.add_argument('--sample', action='store_true', help='Print one update locally')
     if sys.platform == 'win32':
-        from windows_install import install_dir, stop_installed
+        from windows_install import install_dir, launch_administrator, stop_installed
         from windows_stats import WindowsCollector, add_arguments, hardware_check, inventory_or_empty
         add_arguments(parser)
         parser.add_argument('--installed', action='store_true', help='Use the installed application settings')
         parser.add_argument('--stop-installed', action='store_true', help='Stop the installed background agent')
         parser.add_argument('--tray', action='store_true', help='Start the Windows desktop agent in the notification area')
         parser.add_argument('--settings', action='store_true', help='Open PMN Agent settings')
+        parser.add_argument('--elevation-owner', help=argparse.SUPPRESS)
     else:
         parser.add_argument('--intel-gpu-top', default=shutil.which('intel_gpu_top'), help='Optional path to intel_gpu_top')
         parser.add_argument('--list-gpus', action='store_true', help='List Linux GPUs by PCI address and exit')
@@ -511,8 +512,11 @@ def main():
             parser.exit(1, 'The installed PMN agent did not stop in time.\n')
         return
     if sys.platform == 'win32' and (args.tray or args.settings or (args.installed and not args.sample)):
+        handled, notice = launch_administrator(args.settings, args.elevation_owner)
+        if handled:
+            return
         from windows_desktop import run_desktop
-        run_desktop(args.settings, send_samples)
+        run_desktop(args.settings, send_samples, notice)
         return
     if getattr(args, 'installed', False):
         from windows_profile import collector_plan, read_profile

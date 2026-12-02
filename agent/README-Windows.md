@@ -1,6 +1,6 @@
 # PMN Manager Agent for Windows 11
 
-Run the [Windows installer](https://github.com/MaarekXL/PMN-Manager/releases/tag/windows-agent-v1.3.1) and open **PMN Manager**. Installation is per user. The English settings UI uses [Microsoft WebUI 3](https://microsoft.github.io/webui/) and the system [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Upgrades preserve the destination and current GPU assignments. IDs saved before 1.3.0 are treated as **Fixed**.
+Run the [Windows installer](https://github.com/MaarekXL/PMN-Manager/releases/tag/windows-agent-v1.3.2) and open **PMN Manager**. Installation is per user. The English settings UI uses [Microsoft WebUI 3](https://microsoft.github.io/webui/) and the system [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Upgrades preserve the destination and current GPU assignments. IDs saved before 1.3.0 are treated as **Fixed**.
 
 Open **Settings** to enter the display’s IPv4 address or host name and UDP port (**42100** by default). Open **Overview** to review the detected GPUs and click **Apply settings**. One enabled GPU occupies one PC ID. Reserve distinct IDs across all computers connected to the same display.
 
@@ -31,7 +31,9 @@ Click the PARMETON icon to open settings, or right-click for **Start telemetry**
 
 ## CPU temperature and PawnIO
 
-Some processors, including the Ryzen 5 5500X3D, need access to [PawnIO](https://github.com/namazso/PawnIO.Setup/releases) for CPU temperature. Enable **Additional hardware sensors** in Settings. If **Diagnostics** reports `PawnIO access denied`, exit PMN Manager from the tray, open PowerShell as administrator with the same Windows account, and run the command below. This applies to the current session. Ordinary sign-in startup uses the normal account permissions.
+Some processors, including the Ryzen 5 5500X3D, need access to [PawnIO](https://github.com/namazso/PawnIO.Setup/releases) for CPU temperature. Enable **Additional hardware sensors** in Settings. If Diagnostics reports `PawnIO access denied`, select **Run PMN Manager as administrator (Windows asks for approval)** in the installer. This optional setting is off on a new installation. The app asks for UAC approval when starting, including at sign-in if you enable that option. Open the app with your usual administrator-capable account so its existing settings and pairing remain accessible. If Windows does not grant elevation, telemetry starts with standard rights. **Diagnostics** shows the current Windows privilege level.
+
+To start one elevated session manually, exit PMN Manager from the tray and run this command from an elevated PowerShell on the same account. If an older elevated PMN Manager is still running, close it from its tray menu before upgrading.
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\PMN Manager Agent\PMN-Agent-Background.exe" --tray
@@ -53,10 +55,10 @@ Open PowerShell in `%LOCALAPPDATA%\Programs\PMN Manager Agent` or your chosen in
 ## Unattended installation
 
 ```powershell
-.\PMN-Manager-Agent-Setup-1.3.1-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DISPLAY=192.0.2.10 /PCID=10 /PCNAME=Techmaster /GPU=A750 '/GPU2=RX 7600' /GPUID2=11 /TASKS=autostart
+.\PMN-Manager-Agent-Setup-1.3.2-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DISPLAY=192.0.2.10 /PCID=10 /PCNAME=Techmaster /GPU=A750 '/GPU2=RX 7600' /GPUID2=11 /TASKS=autostart
 ```
 
-The address is an example. Use `/TASKS=!autostart` to turn off Windows sign-in startup. `/UDPPORT=42100` selects a custom port. An unattended install with startup enabled launches the agent in the notification area. When startup is disabled, open **PMN Manager** to apply the provisioned settings. Omitted connection options retain their existing values on upgrade.
+The address is an example. Use `/TASKS=!autostart` to turn off Windows sign-in startup. `/UDPPORT=42100` selects a custom port. Use `/TASKS=autostart,administrator` to enable both options, or `/MERGETASKS=!administrator` to clear the elevation option while keeping other choices. An unattended upgrade keeps the saved choices unless task options are supplied. Standard sign-in mode starts the tray after unattended installation. With elevation selected, the agent waits for the next manual launch or sign-in so the user can approve UAC interactively. Omitted connection options retain their existing values on upgrade.
 
 ## Build from source
 

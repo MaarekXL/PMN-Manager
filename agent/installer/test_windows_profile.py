@@ -3,9 +3,11 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from windows_gpu import Adapter, resolve_adapters
+from windows_install import ADMIN_OPTION, launch_administrator
 from windows_profile import (GpuSlot, Profile, assign_id, collector_plan, gpu_profile_issues, read_lease_history,
                              read_profile, reconcile, write_lease_history, write_profile)
 from windows_sender import adapter_client
@@ -19,6 +21,28 @@ ARC = Adapter('Intel(R) Arc(TM) A750 Graphics', 0x8086, 0x56A1, 0x3934172F, 8, (
 
 
 class ProfileTest(unittest.TestCase):
+    def test_administrator_opt_in_requires_windows_consent(self):
+        sid = 'S-1-5-21-1-2-3-1001'
+        with tempfile.TemporaryDirectory() as folder, patch('windows_install.install_dir', return_value=Path(folder)), \
+                patch('windows_install.windows_identity', return_value=(sid, 3)), \
+                patch('windows_install.is_administrator', return_value=False), \
+                patch('windows_install.EventApi') as event_api, patch('windows_install.request_elevation') as request:
+            self.assertEqual(launch_administrator(True), (False, ''))
+            request.assert_not_called()
+            (Path(folder) / ADMIN_OPTION).touch()
+            event_api.return_value.open.return_value = None
+            event_api.return_value.create.return_value = (1, False)
+            request.return_value = False
+            handled, notice = launch_administrator(True)
+            self.assertFalse(handled)
+            self.assertIn('standard rights', notice)
+            request.assert_called_once_with(True, sid)
+            request.return_value = True
+            self.assertEqual(launch_administrator(False), (True, ''))
+            with patch('windows_install.windows_identity', return_value=(sid, 2)):
+                self.assertEqual(launch_administrator(False, sid), (False, ''))
+            self.assertEqual(request.call_count, 2)
+
     def test_detect_all_and_keep_ids_when_order_changes(self):
         test = reconcile(Profile(), [INTEL, NVIDIA], enable_new=True)
         self.assertEqual([(x.name, x.pc_id, x.enabled) for x in test.slots],
