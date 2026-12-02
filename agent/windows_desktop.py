@@ -20,10 +20,10 @@ from pmn_lease import AUTO_ID, AUTOMATIC_SLOTS
 from windows_gpu import VENDORS
 from windows_install import InstalledRun, install_dir, set_starts_at_signin, starts_at_signin
 from windows_pairing import protect_key, unprotect_key
-from windows_profile import (Profile, adapter_map, collector_plan, read_lease_history, read_profile, reconcile,
-                             write_lease_history, write_profile)
+from windows_profile import (Profile, adapter_map, collector_plan, gpu_migrations, gpu_profile_issues, hidden_gpu_slot,
+                             location_aliases, read_lease_history, read_profile, reconcile, write_lease_history, write_profile)
 from windows_sender import adapter_client, send_windows_batches
-from windows_stats import WindowsCollector, inventory_or_empty
+from windows_stats import WindowsCollector, inspect_gpu_inventory
 
 
 BG = '#060a18'
@@ -119,7 +119,9 @@ class Desktop:
         self.directory = install_dir()
         self.events = SimpleQueue()
         self.window = WebWindow(self.directory, self.events)
-        self.inventory = inventory_or_empty(include_location=True)
+        self.inventory, self.inventory_issues = inspect_gpu_inventory()
+        self.migrations = []
+        self.sensor_health = ()
         self.worker = None
         self.stop_worker = threading.Event()
         self.generation = 0
@@ -136,9 +138,9 @@ class Desktop:
         self.occupied = None
         settings_exist = (self.directory / 'settings.json').is_file()
         try:
-            self.saved, provision = read_profile(self.directory, self.inventory)
+            self.saved, provision = read_profile(self.directory, self.inventory, migrated=self.migrations)
             identified = self.saved.with_identity()
-            if provision or identified != self.saved or (not settings_exist and (self.directory / 'agent.ini').is_file()):
+            if provision or identified != self.saved or self.migrations or (not settings_exist and (self.directory / 'agent.ini').is_file()):
                 self.saved = identified
                 self.store(self.saved)
                 if provision:
@@ -147,6 +149,8 @@ class Desktop:
             self.load_error = str(error)
             self.saved = reconcile(Profile(), self.inventory, enable_new=True)
             print(self.load_error, file=sys.stderr)
+        for issue in (*self.inventory_issues, *self.migrations):
+            print(issue, file=sys.stderr)
 
         self.lease_history = read_lease_history(self.directory, self.saved.endpoint)
         self.status = 'Starting'
@@ -243,11 +247,26 @@ class Desktop:
 
     def scan(self):
         previous = self.inventory
-        self.inventory = inventory_or_empty(include_location=True)
+        self.inventory, issues = inspect_gpu_inventory(previous)
+        if issues != self.inventory_issues:
+            for issue in issues:
+                print(issue, file=sys.stderr)
+        self.inventory_issues = issues
         self.last_scan = time.monotonic()
         if self.inventory != previous:
             old_plan = collector_plan(self.saved, previous)[1]
-            self.saved = reconcile(self.saved, self.inventory)
+            current = reconcile(self.saved, self.inventory)
+            migrations = gpu_migrations(self.saved, current)
+            if migrations and not self.load_error:
+                try:
+                    self.store(current)
+                except OSError:
+                    self.warning = 'Could not save the updated GPU assignments.'
+                for issue in migrations:
+                    print(issue, file=sys.stderr)
+                    if issue not in self.migrations:
+                        self.migrations.append(issue)
+            self.saved = current
             if old_plan != collector_plan(self.saved, self.inventory)[1]:
                 self.request_run()
 
@@ -259,6 +278,7 @@ class Desktop:
         self.lease_results = {}
         self.lease_checked = 0
         self.occupied = None
+        self.sensor_health = ()
         self.stop_worker.set()
         self.pending = True
 
@@ -296,7 +316,8 @@ class Desktop:
             self.events.put(('report', (generation, error, False)))
 
         try:
-            with WindowsCollector(args, inventory=inventory, slots=slots) as collector:
+            with WindowsCollector(args, inventory=inventory, slots=slots,
+                                  health=lambda value: self.events.put(('hardware', (generation, value)))) as collector:
                 print(f'Telemetry started, {args.display}:{args.port}', file=sys.stderr)
                 if managed:
                     send_windows_batches(args, collector.sample, slots, identity, key, stop,
@@ -361,9 +382,12 @@ class Desktop:
 
     def cards(self):
         known = adapter_map(self.inventory)
+        addresses = location_aliases(self.inventory)
         results = self.current_results()
         cards = []
         for row in self.saved.slots:
+            if hidden_gpu_slot(row.key, known, addresses):
+                continue
             adapter = known.get(row.key)
             vendor = VENDORS.get(adapter.vendor, 'Graphics') if adapter else 'System' if row.key == 'system' else ''
             location = f'PCI {row.key.split("@", 1)[1]}' if '@' in row.key else ''
@@ -418,6 +442,10 @@ class Desktop:
             text += f'\nOccupied PC IDs: {listed or "None"}\nAutomatic pool: {free}/7 free'
         if self.load_error or self.last_error:
             text += f'\n\n{self.load_error or self.last_error}'
+        hardware_checks = (*self.inventory_issues, *gpu_profile_issues(self.saved, self.inventory),
+                           *self.migrations, *self.sensor_health)
+        if hardware_checks:
+            text += '\n\nHardware checks\n' + '\n'.join(hardware_checks)
         text += ''.join(f'\n\nGPU {adapter.name}\nHardware address: {adapter.hardware_key}' for adapter in self.inventory)
         try:
             autostart = starts_at_signin()
@@ -425,6 +453,9 @@ class Desktop:
             autostart = False
         config = asdict(self.saved)
         del config['pairing_blob'], config['installation_id']
+        known = adapter_map(self.inventory)
+        addresses = location_aliases(self.inventory)
+        config['slots'] = [row for row in config['slots'] if not hidden_gpu_slot(row['key'], known, addresses)]
         return {
             'machine': self.saved.name or socket.gethostname(), 'status': self.status, 'tone': self.tone,
             'destination': destination, 'lastSend': last_sent, 'activeIds': ids or '—',
@@ -488,6 +519,10 @@ class Desktop:
             self.update_status(value)
         elif action == 'leases':
             self.update_leases(*value)
+        elif action == 'hardware':
+            generation, health = value
+            if generation == self.generation:
+                self.sensor_health = health
         elif action == 'web':
             self.handle_web(*value)
         elif action in PAGES:

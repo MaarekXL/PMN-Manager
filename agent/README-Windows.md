@@ -1,6 +1,6 @@
 # PMN Manager Agent for Windows 11
 
-Run the [Windows installer](https://github.com/MaarekXL/PMN-Manager/releases/tag/windows-agent-v1.3.0) and open **PMN Manager**. Installation is per user. The English settings UI uses [Microsoft WebUI 3](https://microsoft.github.io/webui/) and the system [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). On upgrade, the agent preserves existing destination and GPU settings and treats existing IDs as **Fixed**.
+Run the [Windows installer](https://github.com/MaarekXL/PMN-Manager/releases/tag/windows-agent-v1.3.1) and open **PMN Manager**. Installation is per user. The English settings UI uses [Microsoft WebUI 3](https://microsoft.github.io/webui/) and the system [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Upgrades preserve the destination and current GPU assignments. IDs saved before 1.3.0 are treated as **Fixed**.
 
 Open **Settings** to enter the display’s IPv4 address or host name and UDP port (**42100** by default). Open **Overview** to review the detected GPUs and click **Apply settings**. One enabled GPU occupies one PC ID. Reserve distinct IDs across all computers connected to the same display.
 
@@ -27,7 +27,15 @@ See the [Windows protocol notes](WINDOWS-AUTOMATIC-IDS.md) and [UDP reservation 
 
 Click the PARMETON icon to open settings, or right-click for **Start telemetry**, **Pause telemetry**, **Diagnostics**, **Open logs** and **Exit**. Check the taskbar’s hidden-icons area if needed. Closing the window keeps the agent running in the notification area. Enable **Start PMN Manager when I sign in to Windows** in settings to launch it at sign-in.
 
-**Sending** reports a local UDP send in Fixed mode. **Confirmed** reports a signed acknowledgement in Automatic mode. Diagnostics lists occupied IDs when the display returns a signed snapshot and provides a shortcut to its **PCs** page. Unavailable sensor measurements appear as dashes on the display. The agent supports NVIDIA, Intel and AMD drivers. Windows 11 x64 is the tested target.
+**Sending** reports a local UDP send in Fixed mode. **Confirmed** reports a signed acknowledgement in Automatic mode. Diagnostics lists occupied IDs when the display returns a signed snapshot and provides a shortcut to its **PCs** page. Diagnostics also reports GPU identity conflicts and why CPU temperature is unavailable. Unavailable measurements appear as dashes on the display. The agent supports NVIDIA, Intel and AMD drivers. Windows 11 x64 is the tested target.
+
+## CPU temperature and PawnIO
+
+Some processors, including the Ryzen 5 5500X3D, need access to [PawnIO](https://github.com/namazso/PawnIO.Setup/releases) for CPU temperature. Enable **Additional hardware sensors** in Settings. If **Diagnostics** reports `PawnIO access denied`, exit PMN Manager from the tray, open PowerShell as administrator with the same Windows account, and run the command below. This applies to the current session. Ordinary sign-in startup uses the normal account permissions.
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\PMN Manager Agent\PMN-Agent-Background.exe" --tray
+```
 
 ## Command-line diagnostics
 
@@ -35,16 +43,17 @@ Open PowerShell in `%LOCALAPPDATA%\Programs\PMN Manager Agent` or your chosen in
 
 ```powershell
 .\PMN-Agent.exe --list-gpus
+.\PMN-Agent.exe --hardware-check
 .\PMN-Agent.exe --installed --sample
 .\PMN-Agent.exe --stop-installed
 ```
 
-The standalone command-line agent also accepts a target and GPU options directly. See `PMN-Agent.exe --help`.
+`--hardware-check` reports detected GPUs, slot reconciliation, sensor readings and PawnIO availability. It does not send telemetry or include the display pairing key. The standalone command-line agent also accepts a target and GPU options directly. See `PMN-Agent.exe --help`.
 
 ## Unattended installation
 
 ```powershell
-.\PMN-Manager-Agent-Setup-1.3.0-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DISPLAY=192.0.2.10 /PCID=10 /PCNAME=Techmaster /GPU=A750 '/GPU2=RX 7600' /GPUID2=11 /TASKS=autostart
+.\PMN-Manager-Agent-Setup-1.3.1-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DISPLAY=192.0.2.10 /PCID=10 /PCNAME=Techmaster /GPU=A750 '/GPU2=RX 7600' /GPUID2=11 /TASKS=autostart
 ```
 
 The address is an example. Use `/TASKS=!autostart` to turn off Windows sign-in startup. `/UDPPORT=42100` selects a custom port. An unattended install with startup enabled launches the agent in the notification area. When startup is disabled, open **PMN Manager** to apply the provisioned settings. Omitted connection options retain their existing values on upgrade.

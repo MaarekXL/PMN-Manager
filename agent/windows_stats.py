@@ -16,17 +16,19 @@ import winreg
 
 import psutil
 
-from windows_gpu import GpuCounters, VENDORS, adapters, nvidia_samples, nvidia_tool, sensor_value
+from windows_gpu import GpuCounters, VENDORS, adapters, nvidia_samples, nvidia_tool, resolve_adapters, sensor_value
 
 
 GIB = 1024**3
 MISSING_STORAGE = {'used': None, 'total': None}
 PC_IDS = {str(i) for i in range(16)}
 PCI_ID = re.compile(r'VEN_([0-9a-f]{4})&DEV_([0-9a-f]{4})(?:&SUBSYS_([0-9a-f]{8}))?', re.I)
+DEVICE_ID = re.compile(r'0x([0-9a-f]{4})', re.I)
 
 
 def add_arguments(parser):
     parser.add_argument('--list-gpus', action='store_true', help='List available GPUs and exit')
+    parser.add_argument('--hardware-check', action='store_true', help='Report GPU and CPU sensor checks without sending UDP')
     parser.add_argument('--gpu', metavar='GPU', help='Primary GPU name or index from --list-gpus')
     parser.add_argument('--gpu-slot', metavar='ID=GPU', action='append', default=[],
                         help='Publish another GPU under a separate display PC ID (repeatable)')
@@ -144,29 +146,42 @@ def driver_sensor_name(name):
     return re.sub(r'^(nvidia|amd|intel|ati)|graphics$', '', name)
 
 
-def readings_by_adapter(inventory, rows):
+def readings_by_adapter(inventory, rows, issues=None):
     readings = {}
     for row in rows:
-        candidates = [adapter for adapter in inventory if VENDORS.get(adapter.vendor) == row.get('Kind')]
+        kind = row.get('Kind')
+        if kind == 'cpu':
+            continue
+        candidates = [adapter for adapter in inventory if VENDORS.get(adapter.vendor) == kind]
         pci = PCI_ID.search(row.get('Device') or '')
+        device_id = DEVICE_ID.fullmatch(row.get('Device') or '')
         if pci:
             vendor, device, subsystem = (int(value, 16) if value else None for value in pci.groups())
             candidates = [adapter for adapter in candidates
                           if (adapter.vendor, adapter.device) == (vendor, device)
                           and (subsystem is None or subsystem == adapter.subsystem)]
-        if not pci or len(candidates) > 1:
+        elif device_id:
+            candidates = [adapter for adapter in candidates if adapter.device == int(device_id[1], 16)]
+        if not (pci or device_id) or len(candidates) > 1:
             name = driver_sensor_name(row.get('Name') or '')
             candidates = [adapter for adapter in candidates if driver_sensor_name(adapter.name) == name]
         if len(candidates) == 1:
             readings.setdefault(candidates[0].luid, []).append(row)
+        elif issues is not None:
+            issues.append(f'Could not match sensor data for {row.get("Name") or kind} to one GPU.')
+    if issues is not None:
+        by_luid = {adapter.luid: adapter for adapter in inventory}
+        issues.extend(f'Duplicate sensor readings for {by_luid[luid].name}. Ambiguous readings are ignored.'
+                      for luid, matched in readings.items() if len(matched) > 1)
     return {luid: matched[0] for luid, matched in readings.items() if len(matched) == 1}
 
 
 class HardwareSensors:
     def __init__(self, enabled):
+        self.enabled = enabled
         self.process = None
         self.reader = None
-        self.latest = (0, [])
+        self.latest = (0, [], '', [])
         self.ready = threading.Event()
         self.stopping = False
         if not enabled:
@@ -187,11 +202,14 @@ class HardwareSensors:
     def read(self):
         for line in self.process.stdout:
             try:
-                rows = json.loads(line)
+                frame = json.loads(line)
             except ValueError:
                 continue
+            rows = frame.get('Readings') if isinstance(frame, dict) else frame
             if isinstance(rows, list) and all(isinstance(row, dict) for row in rows):
-                self.latest = (time.monotonic(), rows)
+                driver = frame.get('PawnIo', '') if isinstance(frame, dict) else ''
+                failed = frame.get('Failed', []) if isinstance(frame, dict) else []
+                self.latest = (time.monotonic(), rows, driver, failed)
                 self.ready.set()
         status = self.process.wait()
         if not self.stopping:
@@ -203,8 +221,16 @@ class HardwareSensors:
             print('Optional hardware sensors did not respond within 4 seconds.', file=sys.stderr)
 
     def sample(self):
-        timestamp, rows = self.latest
-        return rows if time.monotonic() - timestamp <= 5 else []
+        timestamp, rows, driver, failed = self.latest
+        if not self.enabled:
+            return [], '', [], 'Sensors are disabled in Settings.'
+        if self.process is None:
+            return [], '', [], 'The hardware sensor helper is unavailable.'
+        if self.process.poll() is not None:
+            return [], '', [], 'The hardware sensor helper stopped.'
+        if time.monotonic() - timestamp > 5:
+            return [], '', [], 'The hardware sensor helper is waiting for a fresh reading.'
+        return rows, driver, failed, ''
 
     def close(self):
         if self.process is None:
@@ -217,12 +243,68 @@ class HardwareSensors:
         self.process.stdout.close()
 
 
-def inventory_or_empty(include_location=False):
+def inspect_gpu_inventory(previous=()):
     try:
-        return adapters(include_location)
+        return resolve_adapters(adapters(include_location=True), previous)
     except OSError as error:
-        print(f'GPU inventory unavailable: {error}', file=sys.stderr)
-        return []
+        return [], (f'GPU inventory unavailable: {error}',)
+
+
+def inventory_or_empty():
+    inventory, issues = inspect_gpu_inventory()
+    for issue in issues:
+        print(issue, file=sys.stderr)
+    return inventory
+
+
+def inspect_cpu_reading(rows, driver, failed, unavailable=''):
+    cpu_rows = [row for row in rows if row.get('Kind') == 'cpu']
+    cpu = cpu_rows[0] if len(cpu_rows) == 1 else {}
+    measured = sensor_value(cpu.get('Temp'), 0, 150)
+    if measured and measured > 0:
+        reason = ''
+    else:
+        measured = None
+        reason = unavailable or {
+            'access_denied': 'PawnIO access denied. Start PMN Manager as administrator on this account.',
+            'not_installed': 'PawnIO is not installed. This CPU may require the PawnIO driver.',
+            'not_running': 'PawnIO is installed, but the driver is not available.',
+            'unavailable': 'The PawnIO device could not be opened.',
+        }.get(driver, '')
+        if len(cpu_rows) > 1:
+            reason = 'Multiple CPU packages report readings. No single package temperature can be selected.'
+        elif not reason:
+            if 'Cpu' in failed:
+                reason = 'The sensor helper could not read the CPU.'
+            elif cpu.get('Temp') is not None:
+                reason = 'The reported CPU temperature is outside the accepted range (above 0 to 150 °C).'
+            else:
+                reason = 'The sensor helper did not report a usable CPU package or die temperature.'
+    return measured, sensor_value(cpu.get('Watts'), 0, 10000), cpu.get('TempSource') if measured else None, reason
+
+
+def hardware_check(directory):
+    from windows_profile import gpu_profile_issues, read_profile
+
+    inventory, issues = inspect_gpu_inventory()
+    messages = list(issues)
+    profile, _ = read_profile(directory, inventory, migrated=messages)
+    messages.extend(gpu_profile_issues(profile, inventory))
+    helper = HardwareSensors(profile.sensors)
+    try:
+        helper.wait_for_sample()
+        rows, driver, failed, unavailable = helper.sample()
+        temp, watts, source, reason = inspect_cpu_reading(rows, driver, failed, unavailable)
+        readings_by_adapter(inventory, rows, messages)
+        print(json.dumps({
+            'cpu': {'name': read_cpu_name(), 'temperature_c': temp, 'power_w': watts, 'sensor': source, 'status': reason or 'Available'},
+            'pawnio': driver or 'Unknown', 'issues': messages,
+            'gpus': [{'name': a.name, 'hardware_key': a.hardware_key} for a in inventory],
+            'slots': [{'key': row.key, 'mode': row.mode, 'pc_id': row.pc_id, 'enabled': row.enabled} for row in profile.slots],
+            'sensor_readings': rows,
+        }, ensure_ascii=True, indent=2))
+    finally:
+        helper.close()
 
 
 class WindowsCollector:
@@ -231,12 +313,14 @@ class WindowsCollector:
         print(json.dumps([
             {'index': i, 'name': adapter.name, 'vendor': VENDORS.get(adapter.vendor, f'{adapter.vendor:04X}'),
              'dedicated_gib': round(adapter.dedicated_bytes / GIB, 2), 'hardware_key': adapter.hardware_key}
-            for i, adapter in enumerate(inventory_or_empty(include_location=True))
+            for i, adapter in enumerate(inventory_or_empty())
         ], ensure_ascii=True, indent=2))
 
-    def __init__(self, args, parser=None, *, inventory=None, slots=None):
+    def __init__(self, args, parser=None, *, inventory=None, slots=None, health=None):
         self.args = args
         self.inventory = inventory if inventory is not None else inventory_or_empty()
+        self.health = health
+        self.previous_health = None
         try:
             self.slots = slots if slots is not None else gpu_slots(args, self.inventory)
             self.storage = Storage(args.storage)
@@ -292,10 +376,18 @@ class WindowsCollector:
         return {'rx': None, 'tx': None}
 
     def sample(self):
-        rows = self.sensors.sample()
-        cpu_rows = [row for row in rows if row.get('Kind') == 'cpu']
-        cpu = cpu_rows[0] if len(cpu_rows) == 1 else {}
-        gpu_readings = readings_by_adapter(self.inventory, rows)
+        rows, driver, failed, unavailable = self.sensors.sample()
+        temp, watts, source, reason = inspect_cpu_reading(rows, driver, failed, unavailable)
+        issues = []
+        gpu_readings = readings_by_adapter(self.inventory, rows, issues)
+        cpu_health = reason or (f'Available via {source}.' if source else 'Available.')
+        health = (f'CPU temperature ({self.cpu_name}): {cpu_health}', *sorted(set(issues)))
+        if health != self.previous_health:
+            self.previous_health = health
+            if self.health:
+                self.health(health)
+            if reason and self.args.sensors:
+                print(health[0], file=sys.stderr)
         loads = self.counters.sample() if self.counters else {}
         nv = nvidia_samples(self.nvidia, self.inventory)
         ram = psutil.virtual_memory()
@@ -306,8 +398,7 @@ class WindowsCollector:
             'uptime': max(0, int(time.time() - psutil.boot_time())),
             'cpu': {'name': self.cpu_name, 'load': psutil.cpu_percent(),
                     'mhz': sensor_value(clock.current, 0, 20000) if clock else None,
-                    'temp': sensor_value(cpu.get('Temp'), -99, 150),
-                    'watts': sensor_value(cpu.get('Watts'), 0, 10000)},
+                    'temp': temp, 'watts': watts},
             'ram': {'used': round((ram.total - ram.available) / GIB, 2), 'total': round(ram.total / GIB, 2)},
             'disk': self.storage.sample(), 'net': self.network(), 'fan': None,
             'battery': {'pct': sensor_value(battery.percent, 0, 100), 'ac': battery.power_plugged} if battery else None,

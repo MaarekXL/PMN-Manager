@@ -479,7 +479,7 @@ def main():
     parser.add_argument('--sample', action='store_true', help='Print one update locally')
     if sys.platform == 'win32':
         from windows_install import install_dir, stop_installed
-        from windows_stats import WindowsCollector, add_arguments, inventory_or_empty
+        from windows_stats import WindowsCollector, add_arguments, hardware_check, inventory_or_empty
         add_arguments(parser)
         parser.add_argument('--installed', action='store_true', help='Use the installed application settings')
         parser.add_argument('--stop-installed', action='store_true', help='Stop the installed background agent')
@@ -493,6 +493,12 @@ def main():
         parser.add_argument('--key-file', default=os.getenv('PC_STATS_KEY_FILE'), help='File containing the display telemetry key')
         parser.add_argument('--check', action='store_true', help='Validate configuration and print the local plan without sending')
     args = parser.parse_args()
+    if getattr(args, 'hardware_check', False):
+        try:
+            hardware_check(install_dir())
+        except ValueError as error:
+            parser.error(str(error))
+        return
     if getattr(args, 'list_gpus', False):
         if sys.platform == 'win32':
             WindowsCollector.print_gpus()
@@ -510,7 +516,7 @@ def main():
         return
     if getattr(args, 'installed', False):
         from windows_profile import collector_plan, read_profile
-        inventory = inventory_or_empty(include_location=True)
+        inventory = inventory_or_empty()
         try:
             profile, _ = read_profile(install_dir(), inventory)
         except ValueError as error:
