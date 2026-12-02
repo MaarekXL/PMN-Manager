@@ -1,12 +1,10 @@
 # PMN-Manager
 
-PMN-Manager displays PC hardware metrics over Wi-Fi on the non-touch Waveshare ESP32-S3-LCD-4.3 (800 × 480). Agents are available for Debian and Windows 11. Use the web interface to configure Wi-Fi and select a PC.
+PMN-Manager displays PC hardware metrics and local weather over Wi-Fi on the non-touch Waveshare ESP32-S3-LCD-4.3 (800 × 480). Telemetry agents are available for Debian and Windows 11.
 
-[Setup guide](PC_STATS.md) · [Windows installer](https://github.com/MaarekXL/PMN-Manager/releases/tag/windows-agent-v1.3.2) · [Debian and firmware backlog](agent/TODO-DEBIAN-FIRMWARE.md)
+[Setup and flashing](PC_STATS.md) · [Windows agent guide](agent/README-Windows.md) · [Windows installer](https://github.com/MaarekXL/PMN-Manager/releases/tag/windows-agent-v1.3.2)
 
-![PMN firmware preview showing PC performance and local weather](docs/images/pmn-dashboard.png)
-
-*Firmware preview*
+![PMN dashboard showing PC performance and local weather](docs/images/pmn-dashboard.png)
 
 ## Build on Debian
 
@@ -18,6 +16,4 @@ python3 -m venv .pio/venv
 .pio/venv/bin/pio run
 ```
 
-The application image is `.pio/build/pc_stats/firmware.bin`. ESP-IDF is rebuilt with 64-byte data-cache lines for the RGB bounce buffers.
-
-The display code comes from KControl. Build the original Keryx firmware with the `waveshare_esp32_s3_lcd_4_3` environment. [KControl](https://github.com/MaarekXL/KControl)
+The build produces `.pio/build/pc_stats/firmware.bin`. The ESP-IDF configuration uses 64-byte data cache lines for the RGB bounce buffers.

@@ -6,7 +6,7 @@ English PC dashboard for the original non-touch Waveshare ESP32-S3-LCD-4.3.
 
 Follow the [Debian build instructions](README.md#build-on-debian). PlatformIO builds the `pc_stats` environment by default. Save a full flash backup before uploading a new firmware to a previously configured board.
 
-The display reads the Wi-Fi profile from Keryx Display if one exists. On a new board, join the `PMN-MANAGER-xxxxxx` network using the information shown on the display. Open the IP address at the top of the screen and go to **PCs** to choose a source. The selection survives restarts. PC `0` is selected by default. If it stops reporting for ten seconds, the display shows `OFFLINE` until that PC returns or you select another one. The 24-hour `HH:MM` clock takes its time from the selected PC and keeps ticking between reports.
+On a new board, join the `PMN-MANAGER-xxxxxx` network using the information shown on the display. Open the IP address at the top of the screen and go to **PCs** to choose a source. The selection survives restarts. PC `0` is selected by default. If it stops reporting for ten seconds, the display shows `OFFLINE` until that PC returns or you select another one. The 24-hour `HH:MM` clock takes its time from the selected PC and keeps ticking between reports.
 
 ## Administration
 
