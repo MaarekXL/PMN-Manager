@@ -1,5 +1,5 @@
 #ifndef AgentVersion
-  #define AgentVersion "1.3.1"
+  #define AgentVersion "1.3.2"
 #endif
 
 [Setup]
@@ -37,6 +37,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "autostart"; Description: "Start PMN Manager when I sign in to Windows"
+Name: "administrator"; Description: "Run PMN Manager as administrator (Windows asks for approval)"; Flags: unchecked
 
 [Files]
 Source: "{#PayloadDir}\PMN-Agent.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -65,11 +66,12 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\PMN-Agent-Background.exe"; Parameters: "--settings"; Description: "Open PMN Manager settings"; Flags: postinstall nowait skipifsilent
-Filename: "{app}\PMN-Agent-Background.exe"; Parameters: "--tray"; Flags: nowait skipifnotsilent; Check: ShouldAutoStart
+Filename: "{app}\PMN-Agent-Background.exe"; Parameters: "--tray"; Flags: nowait skipifnotsilent; Check: StartAfterSilentInstall
 
 [UninstallDelete]
 Type: files; Name: "{app}\agent.ini"
 Type: files; Name: "{app}\provision.ini"
+Type: files; Name: "{app}\run-as-administrator"
 Type: files; Name: "{app}\settings.json"
 Type: files; Name: "{app}\settings.tmp"
 Type: files; Name: "{app}\leases.json"
@@ -84,11 +86,12 @@ Type: filesandordirs; Name: "{app}\webview-profile"
 const
   StartupKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   StartupValue = 'PMNManagerAgent';
+  AdministratorMarker = 'run-as-administrator';
   StopFailed = 'The installed PMN Manager did not stop in time. Stop it and try again.';
 
 var
   Provision: TArrayOfString;
-  ExistingApp, ExistingStartup, TasksInitialized: Boolean;
+  ExistingApp, ExistingStartup, ExistingAdministrator, TasksInitialized: Boolean;
 
 function OptionValue(Key: String; var Value: String): Boolean;
 var
@@ -128,25 +131,43 @@ end;
 
 procedure InitializeWizard;
 var
-  Ignored: String;
+  Ignored, PreviousPath: String;
 begin
   ExistingApp := GetPreviousData('Installed', '') = 'yes';
   if not ExistingApp then
     ExistingApp := RegValueExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{49137844-8017-45CD-BFB5-95737995FC76}_is1', 'DisplayName');
   ExistingStartup := RegQueryStringValue(HKCU, StartupKey, StartupValue, Ignored) and (Ignored <> '');
+  PreviousPath := GetPreviousData('InstallPath', '');
+  ExistingAdministrator := (PreviousPath <> '') and FileExists(AddBackslash(PreviousPath) + AdministratorMarker);
 end;
 
 procedure CurPageChanged(PageID: Integer);
 var
-  Ignored: String;
+  Ignored, Selected: String;
 begin
   if (PageID = wpSelectTasks) and not TasksInitialized then
   begin
     TasksInitialized := True;
     if ExistingApp and not OptionValue('TASKS', Ignored) and not OptionValue('MERGETASKS', Ignored) then
-      if ExistingStartup then WizardSelectTasks('autostart')
-      else WizardSelectTasks('');
+    begin
+      Selected := '';
+      if ExistingStartup then Selected := 'autostart';
+      if ExistingAdministrator then
+        if Selected = '' then Selected := 'administrator'
+        else Selected := Selected + ',administrator';
+      WizardSelectTasks(Selected);
+    end;
   end;
+end;
+
+function ShouldRunAsAdministrator: Boolean;
+var
+  Ignored: String;
+begin
+  if WizardSilent and ExistingApp and not OptionValue('TASKS', Ignored) and not OptionValue('MERGETASKS', Ignored) then
+    Result := ExistingAdministrator
+  else
+    Result := WizardIsTaskSelected('administrator');
 end;
 
 function ShouldAutoStart: Boolean;
@@ -157,6 +178,11 @@ begin
     Result := ExistingStartup
   else
     Result := WizardIsTaskSelected('autostart');
+end;
+
+function StartAfterSilentInstall: Boolean;
+begin
+  Result := ShouldAutoStart and not ShouldRunAsAdministrator;
 end;
 
 function StopApp: Boolean;
@@ -250,6 +276,7 @@ end;
 procedure RegisterPreviousData(PreviousDataKey: Integer);
 begin
   SetPreviousData(PreviousDataKey, 'Installed', 'yes');
+  SetPreviousData(PreviousDataKey, 'InstallPath', ExpandConstant('{app}'));
 end;
 
 function MoveFileEx(ExistingFileName, NewFileName: String; Flags: LongWord): Boolean;
@@ -260,6 +287,14 @@ var
   Path, TempPath: String;
 begin
   if Step <> ssPostInstall then Exit;
+  Path := ExpandConstant('{app}\' + AdministratorMarker);
+  if ShouldRunAsAdministrator then
+  begin
+    if not SaveStringToFile(Path, 'enabled', False) then
+      RaiseException('Could not save the selected Windows administrator option.');
+  end
+  else if FileExists(Path) and not DeleteFile(Path) then
+    RaiseException('Could not turn off the Windows administrator option.');
   if GetArrayLength(Provision) > 1 then
   begin
     Path := ExpandConstant('{app}\provision.ini');

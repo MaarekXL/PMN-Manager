@@ -18,7 +18,7 @@ import pystray
 
 from pmn_lease import AUTO_ID, AUTOMATIC_SLOTS
 from windows_gpu import VENDORS
-from windows_install import InstalledRun, install_dir, set_starts_at_signin, starts_at_signin
+from windows_install import InstalledRun, install_dir, is_administrator, set_starts_at_signin, starts_at_signin
 from windows_pairing import protect_key, unprotect_key
 from windows_profile import (Profile, adapter_map, collector_plan, gpu_migrations, gpu_profile_issues, hidden_gpu_slot,
                              location_aliases, read_lease_history, read_profile, reconcile, write_lease_history, write_profile)
@@ -114,8 +114,10 @@ class WebWindow:
 
 
 class Desktop:
-    def __init__(self, lifetime, send_samples):
+    def __init__(self, lifetime, send_samples, launch_notice=''):
         self.lifetime, self.send_samples = lifetime, send_samples
+        self.launch_notice = launch_notice
+        self.administrator = is_administrator()
         self.directory = install_dir()
         self.events = SimpleQueue()
         self.window = WebWindow(self.directory, self.events)
@@ -432,7 +434,8 @@ class Desktop:
         ids = ', '.join(map(str, sorted(assigned))) if self.saved.display and not self.saved.paused else ''
         last_sent = self.last_sent or '—'
         text = (f'Status: {self.status}\nDestination: {destination}\nPC IDs in use on this PC: {ids or "None"}\n'
-                f'Last UDP send: {last_sent}\n\n'
+                f'Last UDP send: {last_sent}\n'
+                f'Windows privileges: {"Administrator" if self.administrator else "Standard"}\n\n'
                 'Fixed telemetry has no acknowledgement. Automatic IDs require a signed display reply.\n'
                 'Manage the LCD selection on the display’s PCs page.')
         occupied = self.occupied if results else None
@@ -442,6 +445,8 @@ class Desktop:
             text += f'\nOccupied PC IDs: {listed or "None"}\nAutomatic pool: {free}/7 free'
         if self.load_error or self.last_error:
             text += f'\n\n{self.load_error or self.last_error}'
+        if self.launch_notice:
+            text += f'\n\n{self.launch_notice}'
         hardware_checks = (*self.inventory_issues, *gpu_profile_issues(self.saved, self.inventory),
                            *self.migrations, *self.sensor_health)
         if hardware_checks:
@@ -573,14 +578,14 @@ class Desktop:
         self.stop_worker.set()
 
 
-def run_desktop(show_settings, send_samples):
+def run_desktop(show_settings, send_samples, launch_notice=''):
     with InstalledRun() as instance:
         if instance.already_running:
             if show_settings:
                 instance.request_settings()
             return
         instance.listen_for_settings()
-        desktop = Desktop(instance, send_samples)
+        desktop = Desktop(instance, send_samples, launch_notice)
         if show_settings:
             desktop.show('settings' if not desktop.saved.display else 'overview')
         desktop.run()

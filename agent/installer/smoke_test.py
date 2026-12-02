@@ -51,6 +51,7 @@ def main(setup, work):
     app = root / 'Agent with spaces'
     agent = app / 'PMN-Agent.exe'
     uninstaller = app / 'unins000.exe'
+    elevation = app / 'run-as-administrator'
     silent = ('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
     destination = f'/DIR={app}'
     try:
@@ -71,6 +72,7 @@ def main(setup, work):
             assert (app / 'ui-host' / 'PMN-WebView.exe').is_file()
             assert (app / 'webui' / 'protocol.bin').is_file()
             assert (app / 'licenses' / 'LibreHardwareMonitor-LICENSE.txt').is_file()
+            assert not elevation.exists()
             receive_packets(receiver)
             assert sample(agent)['id'] == 6
             settings = read_settings(app)
@@ -102,6 +104,16 @@ def main(setup, work):
             run(setup, *silent, destination, '/TASKS=!autostart', f'/LOG={root / "disable-startup.log"}')
             assert registry_value(STARTUP_KEY, STARTUP_VALUE) is None
             assert read_settings(app) == settings
+
+            run(setup, *silent, destination, '/TASKS=autostart,administrator')
+            assert elevation.is_file() and registry_value(STARTUP_KEY, STARTUP_VALUE)
+            run(setup, *silent, destination)
+            assert elevation.is_file() and registry_value(STARTUP_KEY, STARTUP_VALUE)
+            run(setup, *silent, destination, '/MERGETASKS=!administrator,!autostart')
+            assert not elevation.exists() and registry_value(STARTUP_KEY, STARTUP_VALUE) is None
+            run(setup, *silent, destination, '/TASKS=administrator')
+            assert elevation.is_file() and registry_value(STARTUP_KEY, STARTUP_VALUE) is None
+            assert read_settings(app) == settings
     except Exception:
         log = app / 'agent.log'
         if log.is_file():
@@ -114,7 +126,8 @@ def main(setup, work):
     assert registry_value(UNINSTALL_KEY, 'DisplayName') is None
     assert registry_value(STARTUP_KEY, STARTUP_VALUE) is None
     assert not agent.exists() and not (app / 'settings.json').exists() and not (app / 'agent.log').exists()
-    print(f'Install, local UDP, upgrade, startup toggle, stop and uninstall passed. Logs: {root}')
+    assert not elevation.exists()
+    print(f'Install, UDP, upgrade, sign-in and administrator options, stop and uninstall passed. Logs: {root}')
 
 
 if __name__ == '__main__':
