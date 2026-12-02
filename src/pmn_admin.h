@@ -23,6 +23,8 @@ struct AdminHost {
     bool online;
     IPAddress address;
     uint32_t lastSeenSeconds;
+    bool reserved;
+    IPAddress conflict;
 };
 
 struct AdminContext {
@@ -33,6 +35,8 @@ struct AdminContext {
     AdminHost (*host)(unsigned id);
     bool (*selectHost)(unsigned id);
     void (*requestRestart)();
+    const char *(*telemetryKey)();
+    bool (*rotateTelemetryKey)();
 };
 
 void configureAdmin(WebServer &server, const AdminContext &context);

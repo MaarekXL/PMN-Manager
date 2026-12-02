@@ -58,10 +58,15 @@ Install `python3-psutil` on each Debian machine. The optional `intel-gpu-tools` 
 
 ```sh
 python3 agent/pc_stats_agent.py --sample
+python3 agent/pc_stats_agent.py --list-gpus
 python3 agent/pc_stats_agent.py 192.0.2.10 --id 0
 ```
 
 Replace the example address with the IP shown on your display. On additional PCs, choose a different ID from `1` to `15`. `--name` overrides the hostname, `--storage` accepts `all` or a filesystem mount point, and `--interface` selects a network interface.
+
+For multiple GPUs, use `--gpu-map 0000:00:02.0=0,0000:01:00.0=2` with the addresses reported by `--list-gpus`. An explicit map takes precedence over `--id`. Each mapped GPU gets its own PC ID. Use `off` to disable a mapping and `system=ID` for a slot without GPU statistics. GPU assignments follow PCI addresses when Linux changes its enumeration order, and absent GPUs keep their configured IDs. Try `--check` with your map to validate the configuration and list the local plan without sending packets. A single `--id` still uses the first Intel GPU if one is present and defaults to PC0.
+
+AMD and Intel sensors use readable kernel interfaces. NVIDIA data uses `nvidia-smi` if the driver provides it. Install `pciutils` for readable PCI device names. Unavailable readings appear as dashes on the display.
 
 ## Start the Debian agent at boot
 
@@ -69,6 +74,7 @@ Install the agent and its service definition from this directory. Set `PC_STATS_
 
 ```sh
 sudo install -Dm 0644 agent/pc_stats_agent.py /usr/local/lib/pmn-manager/pc_stats_agent.py
+sudo install -Dm 0644 agent/pmn_lease.py /usr/local/lib/pmn-manager/pmn_lease.py
 sudo install -m 0644 agent/pc-stats-agent.service /etc/systemd/system/pc-stats-agent.service
 sudo test -e /etc/pc-stats-agent.conf || sudo install -m 0644 agent/pc-stats-agent.conf.example /etc/pc-stats-agent.conf
 sudoedit /etc/pc-stats-agent.conf
@@ -77,6 +83,21 @@ sudo systemctl enable --now pc-stats-agent.service
 ```
 
 The system service starts before login and restarts after failures. It runs with a dynamic, unprivileged user, which needs read access to the agent script and its parent directories. Power and GPU performance counters that require additional privileges appear as unavailable. Check the service with `systemctl status pc-stats-agent.service` or `journalctl -u pc-stats-agent.service`.
+
+Set `PC_STATS_GPU_SLOTS` in `/etc/pc-stats-agent.conf` to persist a GPU map. Updating an existing installation preserves its `PC_STATS_ID` when the map is empty.
+
+### Automatic IDs and delivery confirmation
+
+On the updated Waveshare, set an administrator password under **Account**, then generate a telemetry key under **PCs → Automatic PC IDs**. Copy the key over a trusted connection and store it in a protected file. The administration portal uses HTTP on the local network.
+
+Pass the key with `--key-file /path/to/telemetry.key` for an interactive run. For systemd, save the key as `/etc/pmn-manager/telemetry.key` with mode `0600` and add this drop-in with `sudo systemctl edit pc-stats-agent.service`.
+
+```ini
+[Service]
+LoadCredential=pmn-telemetry.key:/etc/pmn-manager/telemetry.key
+```
+
+Set `PC_STATS_GPU_SLOTS=0000:00:02.0=0,0000:01:00.0=auto` with your PCI addresses, then restart the service. Keeping PC0 explicit preserves the existing dashboard selection when that ID is available. Automatic requests use PC1–PC7. The firmware prefers each returning GPU's last saved slot when free. PC8–PC15 remain available for fixed IDs. A fixed assignment inside PC1–PC7 reduces the number of automatic slots available. The agent reports confirmed IDs, occupied IDs and failed acknowledgements in the journal. Configuring a key also confirms fixed IDs. Agents streaming to the previous firmware can keep using fixed IDs without a key.
 
 The dashboard's `STORAGE` panel adds used space and usable capacity across mounted local disk filesystems by default. It counts each filesystem once and skips swap, unmounted partitions, RAM disks, loop images, and network filesystems. To monitor only `/home`, `/var`, or another mount point, set `PC_STATS_STORAGE` in `/etc/pc-stats-agent.conf` and run `sudo systemctl restart pc-stats-agent.service`.
 
@@ -87,3 +108,5 @@ Download the [Windows 11 x64 installer](https://github.com/MaarekXL/PMN-Manager/
 ## UDP format
 
 The agent sends one compact JSON object per datagram to the display on UDP port `42100`. The minimum envelope is `{"v":1,"id":0,"name":"debian13"}`. Metrics can be omitted or set to `null` when unavailable. The agent's `--sample` output shows the complete schema and the values available on that PC. Temperatures use Celsius, power uses watts, frequencies use MHz, capacities use GiB, and network rates use MB/s. The firmware accepts datagrams below 1024 bytes.
+
+The first active sender retains its ID for ten seconds after its most recent accepted packet. The **PCs** page reports competing senders. Windows 1.x and Debian agents with fixed IDs can continue sending UDP v1. The [reservation protocol](agent/TELEMETRY-LEASES.md) adds signed discovery and acknowledgements on the same port.

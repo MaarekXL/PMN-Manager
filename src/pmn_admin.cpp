@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "pc_stats.h"
+#include "telemetry_slots.h"
 
 namespace pc_stats {
 namespace {
@@ -299,7 +300,7 @@ void showPcs()
     }
     for (unsigned id = 0; id < kHostCount; ++id) {
         const AdminHost host = admin->host(id);
-        if (!host.seen && id != 0 && id != admin->selected) continue;
+        if (!host.seen && id > kLastAutomaticId && id != admin->selected) continue;
         page += "<article class='host'><div><h3>PC ";
         page += id;
         if (host.seen) {
@@ -311,16 +312,24 @@ void showPcs()
         if (id == admin->selected) {
             page += " &middot; On display";
         }
+        if (id == 0) page += " &middot; Default PC";
+        else if (isAutomaticId(id)) page += " &middot; Automatic or fixed";
+        else page += " &middot; Fixed only";
         page += "</p>";
         if (host.seen) {
             page += "<p>Source IP: ";
             page += host.address.toString();
             page += " &middot; Last packet: ";
             page += host.lastSeenSeconds;
-            page += " s ago</p>";
+            page += host.reserved ? " s ago &middot; Authenticated reservation</p>" : " s ago</p>";
+            if (static_cast<uint32_t>(host.conflict)) {
+                page += "<p class='warn'>PC ID conflict. A packet was refused from ";
+                page += host.conflict.toString();
+                page += ".</p>";
+            }
         }
         page += "</div>";
-        if (id != admin->selected) {
+        if (id != admin->selected && (host.seen || id == 0)) {
             page += "<form action='/select' method='post'>";
             addToken(page);
             page += "<button name='id' value='";
@@ -330,6 +339,21 @@ void showPcs()
         page += "</article>";
     }
     page += "<a href='/pcs'>Refresh list</a></section>";
+    page += "<section><h2>Automatic PC IDs</h2><p>Paired agents use PC1 through PC7. PC0 and PC8 through PC15 use fixed IDs.</p>";
+    if (!hasPasswordRecord || !passwordRecordReadable) {
+        page += "<p>Set an administrator password in <a href='/account'>Account</a> to manage the telemetry key.</p>";
+    } else {
+        const char *key = admin->telemetryKey();
+        if (*key) {
+            page += "<p>Copy this key into each paired agent's configuration.</p><details><summary>Show telemetry key</summary><code>";
+            page += key;
+            page += "</code></details><p>After replacing the key, update each paired agent.</p>";
+        }
+        page += "<form action='/pcs/telemetry-key' method='post'>";
+        addToken(page);
+        page += *key ? "<button>Replace telemetry key</button></form>" : "<button>Generate telemetry key</button></form>";
+    }
+    page += "</section>";
     pageEnd(page);
 }
 
@@ -500,6 +524,16 @@ void configureAdmin(WebServer &server, const AdminContext &context)
     web->on("/login", HTTP_POST, signIn);
     web->on("/logout", HTTP_POST, [] { if (requireAdmin(true)) signOut("/login"); });
     web->on("/pcs", HTTP_GET, showPcs);
+    web->on("/pcs/telemetry-key", HTTP_POST, [] {
+        if (!requireAdmin(true)) return;
+        if (!hasPasswordRecord || !passwordRecordReadable) {
+            notice("Change the administrator password first", "Manage the password under Account.", "/account", 403);
+        } else if (!admin->rotateTelemetryKey()) {
+            notice("Could not save the telemetry key", "Try again.", "/pcs", 500);
+        } else {
+            redirect("/pcs");
+        }
+    });
     web->on("/select", HTTP_POST, selectHost);
     web->on("/network", HTTP_GET, showWifi);
     web->on("/network/scan", HTTP_POST, startScan);

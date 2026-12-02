@@ -2,7 +2,9 @@
 """Send PC metrics to PMN-Manager over the local network."""
 
 import argparse
+from contextlib import ExitStack
 import csv
+from dataclasses import dataclass
 import json
 import math
 import os
@@ -17,9 +19,11 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 
 import psutil
 
+from pmn_lease import AUTO_ID, AUTOMATIC_SLOTS, client_id, read_key, send_managed
 
 GIB = 1024**3
 
@@ -37,6 +41,11 @@ def number(value):
         return round(result, 2) if math.isfinite(result) else None
     except (TypeError, ValueError):
         return None
+
+
+def ascii_label(value):
+    normalized = unicodedata.normalize('NFKD', value)
+    return ''.join(char if ' ' <= char <= '~' else '?' for char in normalized if not unicodedata.combining(char))[:48]
 
 
 def storage_usage(target):
@@ -114,21 +123,78 @@ def cpu_temperature_sensor():
     return None
 
 
-def intel_gpu():
-    for card in sorted(Path('/sys/class/drm').glob('card[0-9]*')):
-        if not card.name[4:].isdigit() or read_file(card / 'device/vendor') != '0x8086':
-            continue
-        driver = (card / 'device/driver').resolve().name
-        name = 'Intel Graphics'
-        if shutil.which('lspci'):
-            result = subprocess.run(['lspci', '-s', (card / 'device').resolve().name],
-                                    capture_output=True, text=True, timeout=2, check=False)
-            if result.stdout:
-                match = re.search(r'\[([^]]+ Graphics[^]]*)\]', result.stdout)
-                if match:
-                    name = f'Intel {match.group(1)}'
-        return card, driver, name
-    return None, '', None
+PCI_ADDRESS = re.compile(r'[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]')
+GPU_VENDORS = {'0x8086': 'Intel', '0x1002': 'AMD', '0x10de': 'NVIDIA'}
+
+
+@dataclass(frozen=True)
+class LinuxGpu:
+    device: Path
+    card: Path | None
+    vendor: str
+    driver: str
+    name: str
+
+
+def command_output(command, timeout):
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, errors='replace', timeout=timeout, check=False)
+        return result.stdout if result.returncode == 0 else ''
+    except (OSError, subprocess.TimeoutExpired):
+        return ''
+
+
+def discover_gpus(root=Path('/sys/bus/pci/devices')):
+    devices = [path for path in sorted(root.iterdir())
+               if PCI_ADDRESS.fullmatch(path.name) and read_file(path / 'class').startswith('0x03')] if root.is_dir() else []
+    labels = {}
+    if devices and shutil.which('lspci'):
+        for line in command_output(['lspci', '-Dnn'], 1.5).splitlines():
+            match = re.match(r'^([0-9a-f:.]+) .*?\[03[0-9a-f]{2}\]: (.*) \[[0-9a-f]{4}:[0-9a-f]{4}\]', line)
+            if match:
+                labels[match[1]] = match[2]
+    gpus = {}
+    for path in devices:
+        card = next((entry for entry in sorted((path / 'drm').glob('card[0-9]*')) if entry.name[4:].isdigit()), None)
+        vendor = read_file(path / 'vendor')
+        driver = (path / 'driver').resolve().name if (path / 'driver').is_symlink() else ''
+        label = labels.get(path.name, GPU_VENDORS.get(vendor, 'PCI') + ' Graphics ' + path.name)
+        match = re.search(r'\[([^]]+ Graphics[^]]*)\]', label) if vendor == '0x8086' else None
+        gpus[path.name] = LinuxGpu(path, card, vendor, driver, f'Intel {match[1]}' if match else label)
+    return gpus
+
+
+def linux_pc_id(value):
+    if value == 'auto':
+        return AUTO_ID
+    if value not in {str(id) for id in range(16)}:
+        raise ValueError('PC IDs must be between 0 and 15 or auto.')
+    return int(value)
+
+
+def gpu_plan(value):
+    slots, reserved = {}, set()
+    if not value.strip():
+        return slots
+    for assignment in value.split(','):
+        address, separator, requested = assignment.strip().lower().partition('=')
+        if not separator or (address != 'system' and not PCI_ADDRESS.fullmatch(address)):
+            raise ValueError('Use PCI-address=ID or system=ID in the GPU map.')
+        if address in slots:
+            raise ValueError(f'Adapter {address} appears twice in the GPU map.')
+        id = None if requested == 'off' else linux_pc_id(requested)
+        if id is not None and id != AUTO_ID:
+            if id in reserved:
+                raise ValueError(f'PC ID {id} appears twice in the GPU map.')
+            reserved.add(id)
+        slots[address] = id
+        if sum(id is not None for id in slots.values()) > 16:
+            raise ValueError('Only 16 telemetry slots can be enabled.')
+    automatic = sum(id == AUTO_ID for id in slots.values())
+    fixed_in_pool = len(reserved.intersection(AUTOMATIC_SLOTS))
+    if automatic + fixed_in_pool > len(AUTOMATIC_SLOTS):
+        raise ValueError('PC1 to PC7 have room for seven assignments, including fixed IDs in this range.')
+    return slots
 
 
 class IntelActivity:
@@ -178,11 +244,8 @@ class IntelActivity:
 
 
 class Collector:
-    def __init__(self, args, card, gpu_name, activity):
+    def __init__(self, args):
         self.args = args
-        self.card = card
-        self.gpu_name = gpu_name
-        self.activity = activity
         self.cpu_name = cpu_name()
         self.cpu_sensor = cpu_temperature_sensor()
         release = platform.freedesktop_os_release()
@@ -240,30 +303,129 @@ class Collector:
         ram = psutil.virtual_memory()
         clock = psutil.cpu_freq()
         battery = psutil.sensors_battery()
-        gpu = self.activity.snapshot()
-        gpu_clock = number(gpu.get('Freq MHz act'))
-        if gpu_clock is None and self.card:
-            gpu_clock = number(read_file(self.card / 'gt_act_freq_mhz'))
-        gpu_temp = None
-        if self.card:
-            sensor = next(iter((self.card / 'device/hwmon').glob('*/temp1_input')), None)
-            if sensor and (reading := number(read_file(sensor))) is not None:
-                gpu_temp = number(reading / 1000)
-
         return {
-            'v': 1, 'id': self.args.id, 'name': self.args.name, 'system': self.system,
+            'v': 1, 'system': self.system,
             'clock': time.strftime('%H:%M:%S'), 'uptime': max(0, int(time.time() - psutil.boot_time())),
             'cpu': {'name': self.cpu_name, 'load': psutil.cpu_percent(),
                     'mhz': number(clock.current) if clock else None,
                     'temp': cpu_temp,
-                    'watts': package if package is not None else number(gpu.get('Power W pkg'))},
-            'gpu': {'name': self.gpu_name, 'load': number(gpu.get('RCS %')), 'temp': gpu_temp,
-                    'mhz': gpu_clock, 'watts': number(gpu.get('Power W gpu'))},
+                    'watts': package},
             'ram': {'used': number((ram.total - ram.available) / GIB), 'total': number(ram.total / GIB)},
             'disk': storage_usage(self.args.storage),
             'net': net, 'fan': first_metric(rpm, 'cpu_fan', 'CPU'),
             'battery': {'pct': number(battery.percent), 'ac': battery.power_plugged} if battery else None,
         }
+
+
+def gpu_nvidia_metrics(tool):
+    query = 'pci.bus_id,name,utilization.gpu,temperature.gpu,clocks.current.graphics,power.draw'
+    rows = csv.reader(command_output([tool, f'--query-gpu={query}', '--format=csv,noheader,nounits'], 1.5).splitlines())
+    metrics = {}
+    for row in rows:
+        if len(row) != 6:
+            continue
+        address, label, load, temp, mhz, watts = (field.strip() for field in row)
+        address = address.lower()[-12:]
+        if PCI_ADDRESS.fullmatch(address):
+            metrics[address] = {'name': label, 'load': number(load), 'temp': number(temp),
+                                'mhz': number(mhz), 'watts': number(watts)}
+    return metrics
+
+
+def gpu_metrics(gpu, activity):
+    if not gpu:
+        return {'name': None, 'load': None, 'temp': None, 'mhz': None, 'watts': None}
+    device = gpu.device
+    hwmon = sorted((device / 'hwmon').glob('hwmon*'))
+
+    def metric(paths, divisor=1):
+        for path in paths:
+            if (value := number(read_file(path))) is not None:
+                return number(value / divisor)
+        return None
+
+    mhz = number(activity.get('Freq MHz act'))
+    if mhz is None and gpu.card:
+        mhz = metric([gpu.card / 'gt_act_freq_mhz', *sorted(gpu.card.glob('gt/gt*/rps_act_freq_mhz'))])
+    if mhz is None:
+        mhz = metric(sorted(device.glob('tile*/gt*/freq0/act_freq')))
+    if mhz is None:
+        mhz = metric((chip / 'freq1_input' for chip in hwmon), 1_000_000)
+    load = number(activity.get('RCS %'))
+    if load is None:
+        load = metric([device / 'gpu_busy_percent'])
+    watts = number(activity.get('Power W gpu'))
+    if watts is None:
+        watts = metric((chip / key for chip in hwmon for key in ('power1_average', 'power1_input')), 1_000_000)
+    return {'name': gpu.name, 'load': load, 'temp': metric((chip / 'temp1_input' for chip in hwmon), 1000),
+            'mhz': mhz, 'watts': watts}
+
+
+class LinuxTelemetry:
+    def __init__(self, args, inventory, assignments, key):
+        self.args = args
+        self.collector = Collector(args)
+        self.assignments = dict(sorted(assignments.items(), key=lambda entry: entry[1] == AUTO_ID))
+        self.inventory = inventory
+        self.next_scan = time.monotonic() + 15
+        self.nvidia = shutil.which('nvidia-smi')
+        self.activities = {}
+        self.missing = set()
+        machine = read_file(Path('/etc/machine-id')) or socket.gethostname()
+        self.identities = {address: client_id(machine, address) for address in assignments} if key else {}
+        self.primary = next(iter(assignments)) if args.single_gpu else None
+
+    def close(self):
+        for _, activity in self.activities.values():
+            activity.__exit__(None, None, None)
+
+    def watch(self):
+        missing = {address for address, id in self.assignments.items()
+                   if id is not None and address != 'system' and address not in self.inventory}
+        for address in sorted(missing - self.missing):
+            print(f'Configured GPU {address} unavailable; keeping its assignment.', file=sys.stderr)
+        self.missing = missing
+        for address, (gpu, activity) in list(self.activities.items()):
+            if self.inventory.get(address) != gpu:
+                activity.__exit__(None, None, None)
+                del self.activities[address]
+        for address, requested in self.assignments.items():
+            gpu = self.inventory.get(address)
+            if requested is None or address in self.activities or not gpu or not gpu.card or gpu.driver != 'i915':
+                continue
+            if self.args.intel_gpu_top:
+                activity = IntelActivity(self.args.intel_gpu_top, gpu.card, self.args.interval)
+                self.activities[address] = (gpu, activity.__enter__())
+
+    def samples(self):
+        now = time.monotonic()
+        if now >= self.next_scan:
+            self.inventory = discover_gpus()
+            self.next_scan = now + 15
+            self.watch()
+        base = self.collector.sample()
+        nvidia = {}
+        if self.nvidia and any(self.inventory[address].vendor == '0x10de' for address, id in self.assignments.items()
+                               if id is not None and address in self.inventory):
+            nvidia = gpu_nvidia_metrics(self.nvidia)
+        for address, id in self.assignments.items():
+            gpu = self.inventory.get(address)
+            if id is None or (not gpu and address not in ('system', self.primary)):
+                continue
+            activity = self.activities[address][1].snapshot() if address in self.activities else {}
+            metrics = gpu_metrics(gpu, activity)
+            if address in nvidia:
+                metrics.update((field, value) for field, value in nvidia[address].items() if value is not None)
+            cpu = base['cpu'].copy()
+            cpu['name'] = ascii_label(cpu['name'])
+            if cpu['watts'] is None:
+                cpu['watts'] = number(activity.get('Power W pkg'))
+            name = self.args.name
+            if not self.args.single_gpu and gpu:
+                label = ' / ' + (metrics['name'] or address)[:32]
+                name = name[:48 - len(label)] + label
+            metrics['name'] = ascii_label(metrics['name']) if metrics['name'] else None
+            yield self.identities.get(address), dict(base, id=id, name=ascii_label(name) or '?', cpu=cpu, gpu=metrics)
 
 
 def send_samples(args, collect, stop_requested=None, report=None):
@@ -306,7 +468,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('display', nargs='?', help='Display IP address or .local hostname')
     parser.add_argument('--port', type=int, default=42100)
-    parser.add_argument('--id', type=int, default=0, choices=range(16), help='Unique PC ID')
+    if sys.platform == 'win32':
+        parser.add_argument('--id', type=int, default=0, choices=range(16), help='Unique PC ID')
+    else:
+        parser.add_argument('--id', type=linux_pc_id, default=0, help='PC ID from 0 to 15, or auto')
     parser.add_argument('--name', default=socket.gethostname())
     parser.add_argument('--storage', default='all', help='Mounted storage to report: all local disk filesystems, or one mount point')
     parser.add_argument('--interface', help='Network interface, defaults to the main IPv4 route')
@@ -322,9 +487,18 @@ def main():
         parser.add_argument('--settings', action='store_true', help='Open PMN Agent settings')
     else:
         parser.add_argument('--intel-gpu-top', default=shutil.which('intel_gpu_top'), help='Optional path to intel_gpu_top')
+        parser.add_argument('--list-gpus', action='store_true', help='List Linux GPUs by PCI address and exit')
+        parser.add_argument('--gpu-map', default=os.getenv('PC_STATS_GPU_SLOTS', ''),
+                            help='Comma-separated PCI-address=ID mappings, including auto, off or system=ID')
+        parser.add_argument('--key-file', default=os.getenv('PC_STATS_KEY_FILE'), help='File containing the display telemetry key')
+        parser.add_argument('--check', action='store_true', help='Validate configuration and print the local plan without sending')
     args = parser.parse_args()
     if getattr(args, 'list_gpus', False):
-        WindowsCollector.print_gpus()
+        if sys.platform == 'win32':
+            WindowsCollector.print_gpus()
+        else:
+            print(json.dumps({address: {'name': gpu.name, 'driver': gpu.driver}
+                              for address, gpu in discover_gpus().items()}, indent=2))
         return
     if getattr(args, 'stop_installed', False):
         if not stop_installed():
@@ -347,7 +521,7 @@ def main():
         with WindowsCollector(settings, parser, inventory=inventory, slots=slots) as collector:
             send_samples(settings, collector.sample)
         return
-    if (not args.display and not args.sample) or not 1 <= args.port <= 65535:
+    if (not args.display and not args.sample and not getattr(args, 'check', False)) or not 1 <= args.port <= 65535:
         parser.error('A display address and a valid port are required in streaming mode.')
     if not math.isfinite(args.interval) or not 0.25 <= args.interval <= 5:
         parser.error('The sample interval must be between 0.25 and 5 seconds.')
@@ -360,11 +534,38 @@ def main():
             send_samples(args, collector.sample)
         return
 
-    card, driver, gpu_name = intel_gpu()
-    tool = args.intel_gpu_top if driver == 'i915' else None
-    with IntelActivity(tool, card, args.interval) as activity:
-        collector = Collector(args, card, gpu_name, activity)
-        send_samples(args, lambda: (collector.sample(),))
+    inventory = discover_gpus()
+    try:
+        assignments = gpu_plan(args.gpu_map)
+        args.single_gpu = not assignments
+        if args.single_gpu:
+            primary = next((address for address, gpu in inventory.items() if gpu.vendor == '0x8086'), None)
+            assignments = {primary or next(iter(inventory), 'system'): args.id}
+        credentials = os.getenv('CREDENTIALS_DIRECTORY')
+        credential_file = Path(credentials) / 'pmn-telemetry.key' if credentials else None
+        key_path = args.key_file or (credential_file if credential_file and credential_file.is_file() else None)
+        key = read_key(key_path) if key_path else None
+        if AUTO_ID in assignments.values() and key is None:
+            raise ValueError('Automatic PC IDs require a telemetry key file.')
+        if args.storage != 'all':
+            psutil.disk_usage(args.storage)
+        if args.interface and args.interface not in psutil.net_io_counters(pernic=True):
+            raise ValueError(f'Network interface {args.interface!r} was not found.')
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+
+    if args.check:
+        print(json.dumps([{'adapter': address, 'id': 'auto' if id == AUTO_ID else id, 'enabled': id is not None,
+                           'present': address == 'system' or address in inventory} for address, id in assignments.items()]))
+        return
+    with ExitStack() as stack:
+        telemetry = LinuxTelemetry(args, inventory, assignments, key)
+        stack.callback(telemetry.close)
+        telemetry.watch()
+        if key and not args.sample:
+            send_managed(args, telemetry.samples, key)
+        else:
+            send_samples(args, lambda: (sample for _, sample in telemetry.samples()))
 
 
 def stop(*_):

@@ -8,6 +8,7 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
+#include <esp_timer.h>
 #include <sdkconfig.h>
 
 #include <cmath>
@@ -17,15 +18,22 @@
 #include "display_hardware.h"
 #include "esp_lv_adapter_arduino.h"
 #include "pmn_admin.h"
+#include "telemetry_auth.h"
+#include "telemetry_slots.h"
 
 namespace {
 using namespace pc_stats;
 
 constexpr char kApPassword[] = "pmnmanager";
 constexpr size_t kPacketSize = 1024;
+constexpr size_t kWireSize = kPacketSize + 128;
+constexpr uint64_t kChallengeLifetimeUs = 3'000'000;
 constexpr uint32_t kWifiRetryMs = 10'000;
 constexpr uint32_t kWifiSetupAfterMs = 90'000;
 constexpr uint32_t kDashboardRefreshMs = 1'000;
+constexpr uint32_t kAutomaticSaveDelayMs = 2'000;
+constexpr uint32_t kAutomaticSaveIntervalMs = 30'000;
+constexpr char kAutomaticOwnersKey[] = "auto_slots_v1";
 // At 14 MHz, each 820-clock line takes 58.6 us, giving DMA more time to refill.
 constexpr DisplayHardwareConfig kPmnDisplay{20, 14'000'000, true};
 static_assert(CONFIG_ESP32S3_DATA_CACHE_LINE_SIZE == 64,
@@ -36,14 +44,11 @@ struct Host {
     uint32_t receivedAt = 0;
     bool seen = false;
     IPAddress address;
-
-    bool online(uint32_t now) const
-    {
-        return seen && now - receivedAt < kTimeoutMs;
-    }
 };
 
 Host hosts[kHostCount];
+TelemetrySlots slots;
+TelemetryAuth telemetryAuth;
 WiFiUDP udp;
 DNSServer dns;
 WebServer web(80);
@@ -80,7 +85,7 @@ float readNumber(JsonVariantConst value, float minimum, float maximum, float mis
     return std::isfinite(number) && number >= minimum && number <= maximum ? number : missing;
 }
 
-bool decodePacket(const char *packet, size_t size, unsigned &id, Sample &sample)
+bool decodePacket(const char *packet, size_t size, unsigned &id, Sample &sample, bool managed = false)
 {
     JsonDocument document;
     if (deserializeJson(document, packet, size, DeserializationOption::NestingLimit(4)) ||
@@ -89,7 +94,7 @@ bool decodePacket(const char *packet, size_t size, unsigned &id, Sample &sample)
         return false;
     }
     id = document["id"].as<unsigned>();
-    if (id >= kHostCount) return false;
+    if (id >= kHostCount && !(managed && id == kAutoPcId)) return false;
     copyText(document["name"], sample.name, sizeof(sample.name));
     if (!sample.name[0]) return false;
     copyText(document["system"], sample.system, sizeof(sample.system));
@@ -124,22 +129,88 @@ bool decodePacket(const char *packet, size_t size, unsigned &id, Sample &sample)
     return true;
 }
 
+void replyTelemetry(const IPAddress &address, uint16_t port, const String &message)
+{
+    const String signature = telemetryAuth.sign(message);
+    if (signature.length() == 64 && udp.beginPacket(address, port)) {
+        udp.print(message);
+        udp.print('|');
+        udp.print(signature);
+        udp.endPacket();
+    }
+}
+
+char *nextField(char *&packet)
+{
+    if (!packet) return nullptr;
+    char *value = packet;
+    packet = std::strchr(packet, '|');
+    if (packet) *packet++ = '\0';
+    return value;
+}
+
+int receiveManaged(char *packet, const IPAddress &address, uint16_t port, uint32_t now, Sample &sample)
+{
+    if (!telemetryAuth.key()[0]) return -1;
+    const char *kind = nextField(packet);
+    if (std::strcmp(kind, "Q") == 0) {
+        const char *nonce = nextField(packet);
+        if (TelemetryAuth::isHex(nonce, 32) && packet && telemetryAuth.verify(String("Q|") + nonce, packet)) {
+            char stamp[24];
+            snprintf(stamp, sizeof(stamp), "%llu", static_cast<unsigned long long>(esp_timer_get_time()));
+            replyTelemetry(address, port, String("H|") + nonce + '|' + telemetryAuth.boot() + '|' + stamp + '|' + slots.occupied(now));
+        }
+        return -1;
+    }
+    if (std::strcmp(kind, "T") != 0) return -1;
+    const char *stampText = nextField(packet);
+    const char *client = nextField(packet);
+    const char *signature = nextField(packet);
+    if (!stampText || !TelemetryAuth::isHex(client, 32) || !signature || !packet) return -1;
+    const size_t size = std::strlen(packet);
+    const size_t stampSize = std::strlen(stampText);
+    if (!stampSize || stampSize > 19 || std::strspn(stampText, "0123456789") != stampSize || size >= kPacketSize) return -1;
+    const uint64_t stamp = std::strtoull(stampText, nullptr, 10);
+    const uint64_t clock = esp_timer_get_time();
+    if (stamp > clock || clock - stamp >= kChallengeLifetimeUs) return -1;
+    const String signedText = String("T|") + telemetryAuth.boot() + '|' + stampText + '|' + client + '|' + packet;
+    unsigned wanted;
+    if (!telemetryAuth.verify(signedText, signature) || !decodePacket(packet, size, wanted, sample, true)) return -1;
+    const SlotClaim claim = slots.managed(wanted, client, stamp, static_cast<uint32_t>(address), now);
+    replyTelemetry(address, port, String("A|") + telemetryAuth.boot() + '|' + stampText + '|' + client +
+                                    '|' + claim.status + '|' + claim.id + '|' + slots.occupied(now));
+    return claim.id;
+}
+
 bool readTelemetry()
 {
     bool newSelectedSample = false;
+    slots.expire(millis());
     for (unsigned packetCount = 0; packetCount < 8; ++packetCount) {
         const int size = udp.parsePacket();
         if (size <= 0) break;
-        if (size >= static_cast<int>(kPacketSize)) {
+        if (size >= static_cast<int>(kWireSize)) {
             while (udp.available()) udp.read();
             continue;
         }
-        char packet[kPacketSize];
+        char packet[kWireSize];
         if (udp.read(packet, size) != size) continue;
-        unsigned id;
+        if (std::memchr(packet, '\0', size)) continue;
+        packet[size] = '\0';
+        const IPAddress address = udp.remoteIP();
+        const uint16_t port = udp.remotePort();
+        const uint32_t now = millis();
         Sample sample;
-        if (!decodePacket(packet, size, id, sample)) continue;
-        hosts[id] = {sample, millis(), true, udp.remoteIP()};
+        unsigned id;
+        if (packet[1] == '|' && (packet[0] == 'Q' || packet[0] == 'T')) {
+            const int assigned = receiveManaged(packet, address, port, now, sample);
+            if (assigned < 0) continue;
+            id = static_cast<unsigned>(assigned);
+        } else if (size >= static_cast<int>(kPacketSize) || !decodePacket(packet, size, id, sample) ||
+                   !slots.legacy(id, static_cast<uint32_t>(address), now)) {
+            continue;
+        }
+        hosts[id] = {sample, now, true, address};
         newSelectedSample |= id == selected;
     }
     return newSelectedSample;
@@ -149,8 +220,8 @@ AdminHost adminHost(unsigned id)
 {
     const Host &host = hosts[id];
     const uint32_t now = millis();
-    return {host.latest.name, host.seen, stationConnected && host.online(now), host.address,
-            host.seen ? (now - host.receivedAt) / 1000 : 0};
+    return {host.latest.name, host.seen, stationConnected && slots.active(id, now), host.address,
+            host.seen ? (now - host.receivedAt) / 1000 : 0, slots.reserved(id, now), IPAddress(slots.conflict(id, now))};
 }
 
 bool selectHost(unsigned id)
@@ -159,7 +230,7 @@ bool selectHost(unsigned id)
     Preferences settings;
     if (!settings.begin("pc_stats", false) || settings.putUChar("host", id) != 1) return false;
     selected = id;
-    samplePending = hosts[id].online(millis());
+    samplePending = slots.active(id, millis());
     needsRender = true;
     return true;
 }
@@ -167,6 +238,45 @@ bool selectHost(unsigned id)
 void requestRestart()
 {
     restartAt = millis() + 1500;
+}
+
+void loadAutomaticOwners(Preferences &settings)
+{
+    AutomaticOwners owners{};
+    if (!settings.isKey(kAutomaticOwnersKey) ||
+        settings.getBytesLength(kAutomaticOwnersKey) != sizeof(owners) ||
+        settings.getBytes(kAutomaticOwnersKey, owners.data(), sizeof(owners)) != sizeof(owners)) return;
+    for (auto &owner : owners) {
+        if (owner.back() || !TelemetryAuth::isHex(owner.data(), owner.size() - 1)) owner = {};
+    }
+    slots.restoreAutomaticOwners(owners);
+}
+
+void saveAutomaticOwners(uint32_t now, bool restarting)
+{
+    static bool queued = false;
+    static bool attempted = false;
+    static uint32_t queuedAt = 0;
+    static uint32_t attemptedAt = 0;
+    if (!slots.preferencesDirty()) return;
+    if (!queued) {
+        queued = true;
+        queuedAt = now;
+    }
+    if (!restarting && (now - queuedAt < kAutomaticSaveDelayMs ||
+                        (attempted && now - attemptedAt < kAutomaticSaveIntervalMs))) return;
+    attempted = true;
+    attemptedAt = now;
+
+    Preferences settings;
+    const auto &owners = slots.automaticOwners();
+    if (settings.begin("pc_stats", false) &&
+        settings.putBytes(kAutomaticOwnersKey, owners.data(), sizeof(owners)) == sizeof(owners)) {
+        slots.preferencesSaved();
+        queued = false;
+    } else {
+        Serial.println("PMN-Manager: could not save automatic PC IDs");
+    }
 }
 
 void startSetup()
@@ -181,6 +291,7 @@ void startSetup()
     WiFi.mode(WIFI_AP_STA);
     const String apName = String("PMN-MANAGER-") + deviceName.substring(deviceName.length() - 6);
     WiFi.softAP(apName.c_str(), kApPassword);
+    telemetryAuth.load();
     const IPAddress ip = WiFi.softAPIP();
     dns.start(53, "*", ip);
     web.begin();
@@ -249,6 +360,7 @@ bool connectWifi()
 
 void startStation()
 {
+    telemetryAuth.load();
     stationConnected = true;
     WiFi.setAutoReconnect(true);
     displayAddress = WiFi.localIP().toString();
@@ -306,13 +418,15 @@ void setup()
     if (settings.begin("pc_stats", true)) {
         selected = settings.getUChar("host", 0);
         if (selected >= kHostCount) selected = 0;
+        loadAutomaticOwners(settings);
         settings.end();
     }
     initDisplayHardware(kPmnDisplay);
     ESP_ERROR_CHECK(esp_lv_adapter_lock(-1));
     createDashboard();
     esp_lv_adapter_unlock();
-    static const AdminContext admin{portal, deviceName, selected, wifiChange, adminHost, selectHost, requestRestart};
+    static const AdminContext admin{portal, deviceName, selected, wifiChange, adminHost, selectHost, requestRestart,
+                                    [] { return telemetryAuth.key(); }, [] { return telemetryAuth.rotate(); }};
     configureAdmin(web, admin);
     if (connectWifi()) startStation();
     else startSetup();
@@ -329,7 +443,7 @@ void loop()
         if (udpReady && readTelemetry()) samplePending = true;
         const uint32_t now = millis();
         const Host &host = hosts[selected];
-        const bool online = stationConnected && host.online(now);
+        const bool online = stationConnected && slots.active(selected, now);
         const bool refreshDue = samplePending && now - renderedAt >= kDashboardRefreshMs;
         needsRender |= online != renderedOnline;
         if (!portal && (needsRender || refreshDue) && esp_lv_adapter_lock(100) == ESP_OK) {
@@ -341,6 +455,9 @@ void loop()
             needsRender = false;
         }
     }
-    if (restartAt && static_cast<int32_t>(millis() - restartAt) >= 0) ESP.restart();
+    const uint32_t now = millis();
+    const bool restarting = restartAt && static_cast<int32_t>(now - restartAt) >= 0;
+    saveAutomaticOwners(now, restarting);
+    if (restarting) ESP.restart();
     delay(2);
 }

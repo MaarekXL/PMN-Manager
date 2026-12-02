@@ -3,6 +3,8 @@ PC_STATS_AGENT_SCRIPT=/usr/local/lib/pmn-manager/pc_stats_agent.py
 # Replace this example address with the IP shown on the display.
 PC_STATS_DISPLAY=192.0.2.10
 PC_STATS_ID=0
+# Optional explicit per-adapter map, using addresses from --list-gpus.
+# PC_STATS_GPU_SLOTS=0000:00:02.0=0,0000:01:00.0=auto
 PC_STATS_PORT=42100
 # Use all to combine mounted disk filesystems, or enter a mount point such as /home.
 PC_STATS_STORAGE=all

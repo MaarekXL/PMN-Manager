@@ -4,15 +4,15 @@ This guide is for adding automatic PC IDs to the Windows agent. The published Wi
 
 ## Slot policy
 
-| IDs | Proposed use |
+| IDs | Use |
 | --- | --- |
 | PC0 | Fixed ID for the main Debian PC and the default selection on the LCD |
 | PC1–PC7 | Automatic working slots for paired agents |
 | PC8–PC15 | Fixed IDs for existing or explicitly configured agents |
 
-The eight-slot layout is a firmware follow-up. The current reservation firmware searches all 16 IDs for the lowest available slot. PC0 stays with Debian while its fixed stream is active. Each enabled GPU that sends metrics needs one slot. The Windows agent should use the assigned ID from the firmware's reply and support the full 0–15 range.
+The portal shows PC0–PC7 as its eight primary slots and lists higher IDs when used. PC0 stays with Debian while its fixed stream is active. Each enabled GPU that sends metrics needs one slot. Use the confirmed ID from the firmware reply and support the full 0–15 range for compatibility with fixed IDs and earlier firmware. The [reservation specification](TELEMETRY-LEASES.md) gives the allocation order.
 
-The current firmware retains a reservation while it receives samples and frees it after 10 seconds of silence. After a display reboot, it starts with an empty slot table and a new boot nonce. Returning the previous ID to the same GPU when free is a separate firmware enhancement. Windows may show the last assigned ID in diagnostics as a historical value.
+The firmware retains a reservation while it receives samples and frees it after 10 seconds of silence. After a display reboot, it starts with an empty slot table and a new boot nonce. A returning GPU can reclaim its last saved automatic ID when free. Until a new acknowledgement arrives, Windows can show the last assigned ID as a historical value.
 
 ## Windows changes
 
@@ -61,6 +61,6 @@ c11e43a06ab782629e2eb1fa53b4bb600bf4728f4007dc2262aec916e1986906
 ## Acceptance checks
 
 - With Debian actively sending on PC0 and two free slots, start Windows with two enabled GPUs in automatic mode. Each GPU receives a different confirmed ID and appears in **PCs**. Change enumeration order and confirm that the same identities renew their existing reservations.
-- Start two paired agents at the same time. Each gets distinct IDs. When no slot is available, show an exhausted pool and recover after an occupant stops and its lease expires.
+- Start two paired agents at the same time. Each gets distinct IDs. When PC1–PC7 are occupied, show an exhausted automatic pool even when PC8–PC15 are free. Recover after an occupant stops and its lease expires.
 - Restart the Waveshare, rotate its key, and drop an acknowledgement in a local test. Check that the agent rediscovers the display and that a missing or invalid acknowledgement never appears as confirmed.
 - Upgrade a Windows 1.2.0 installation. Its fixed IDs still work with the old and new firmware. Verify the build, installer and UDP smoke tests before publishing.
