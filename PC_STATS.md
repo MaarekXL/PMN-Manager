@@ -109,12 +109,12 @@ The dashboard's `STORAGE` panel adds used space and usable capacity across mount
 
 ## Run the Windows agent
 
-Download the [Windows 11 x64 installer](https://github.com/MaarekXL/PMN-Manager/releases/tag/windows-agent-v1.3.2) and enter your display's address in PMN Manager. Choose **Fixed** or **Automatic** for each detected GPU. Pair an updated display to use automatic IDs in PC1–PC7. Fixed IDs remain available on previous firmware. See the [Windows build and setup guide](agent/README-Windows.md).
+Download the [Windows 11 x64 installer](https://github.com/MaarekXL/PMN-Manager/releases/tag/windows-agent-v1.3.3) and enter your display's address in PMN Manager. Choose **Fixed** or **Automatic** for each detected GPU. Pair an updated display to use automatic IDs in PC1–PC7. Fixed IDs remain available on previous firmware. See the [Windows build and setup guide](agent/README-Windows.md).
 
 ## UDP format
 
 The agent sends one compact JSON object per datagram to the display on UDP port `42100`. The minimum envelope is `{"v":1,"id":0,"name":"debian13"}`. Metrics can be omitted or set to `null` when unavailable. The agent's `--sample` output shows the complete schema and the values available on that PC. Temperatures use Celsius, power uses watts, frequencies use MHz, capacities use GiB, and network rates use MB/s. The firmware accepts datagrams below 1024 bytes.
 
-Agents with graphics memory measurements can include `"vram":{"used":7.2,"total":12}` in GiB. The VRAM panel shows dashes when those fields are unavailable. The clock field accepts `HH:MM` or `HH:MM:SS` in 24-hour format.
+Agents with graphics memory measurements can include `"vram":{"used":7.2,"total":12}` in GiB. The Windows agent reports dedicated usage and capacity per GPU when Windows provides them. The VRAM panel shows dashes when those fields are unavailable. The clock field accepts `HH:MM` or `HH:MM:SS` in 24-hour format.
 
 The first active sender retains its ID for ten seconds after its most recent accepted packet. The **PCs** page reports competing senders. Windows 1.x and Debian agents with fixed IDs can continue sending UDP v1. The [reservation protocol](agent/TELEMETRY-LEASES.md) adds signed discovery and acknowledgements on the same port.

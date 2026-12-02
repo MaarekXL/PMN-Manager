@@ -1,5 +1,5 @@
 #ifndef AgentVersion
-  #define AgentVersion "1.3.2"
+  #define AgentVersion "1.3.3"
 #endif
 
 [Setup]

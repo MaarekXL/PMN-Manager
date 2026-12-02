@@ -6,12 +6,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from windows_gpu import Adapter, resolve_adapters
+from windows_gpu import Adapter, dedicated_usage, resolve_adapters
 from windows_install import ADMIN_OPTION, launch_administrator
 from windows_profile import (GpuSlot, Profile, assign_id, collector_plan, gpu_profile_issues, read_lease_history,
                              read_profile, reconcile, write_lease_history, write_profile)
 from windows_sender import adapter_client
-from windows_stats import inspect_cpu_reading, readings_by_adapter
+from windows_stats import GIB, inspect_cpu_reading, inspect_vram, readings_by_adapter
 
 
 NVIDIA = Adapter('RTX 4070', 0x10DE, 0x2786, 11, 12, (0, 10), (1, 0, 0))
@@ -148,6 +148,30 @@ class ProfileTest(unittest.TestCase):
         issues = []
         self.assertEqual(readings_by_adapter([INTEL, ARC], [row, row], issues), {})
         self.assertIn('Duplicate sensor readings', issues[0])
+
+    def test_vram_is_attributed_to_each_dxgi_adapter(self):
+        nvidia = replace(NVIDIA, dedicated_bytes=12 * GIB)
+        intel = replace(INTEL, dedicated_bytes=int(0.125 * GIB))
+        usage = dedicated_usage([
+            ('luid_0x00000000_0x0000000a_phys_0', 2.5 * GIB),
+            ('luid_0x00000000_0x0000000b_phys_0', 0),
+            ('luid_0x00000000_0x0000000c_phys_0', float('nan')),
+            ('unrelated', 6 * GIB),
+        ])
+        self.assertEqual(inspect_vram(nvidia, usage), ({'used': 2.5, 'total': 12}, ''))
+        self.assertEqual(inspect_vram(intel, usage), ({'used': 0, 'total': 0.12}, ''))
+        self.assertNotIn(AMD.luid, usage)
+
+    def test_unavailable_or_ambiguous_vram_is_not_estimated(self):
+        vram = replace(AMD, dedicated_bytes=8 * GIB)
+        ambiguous = dedicated_usage([
+            ('luid_0x00000000_0x0000000c_phys_0', 2 * GIB),
+            ('luid_0x00000000_0x0000000c_phys_1', 3 * GIB),
+        ])
+        self.assertEqual(inspect_vram(vram, ambiguous)[0], {'used': None, 'total': 8})
+        self.assertIn('outside', inspect_vram(vram, {vram.luid: 9 * GIB})[1])
+        self.assertEqual(inspect_vram(replace(vram, dedicated_bytes=0), {vram.luid: GIB})[0],
+                         {'used': None, 'total': None})
 
 
 if __name__ == '__main__':
