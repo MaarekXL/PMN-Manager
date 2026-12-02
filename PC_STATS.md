@@ -6,11 +6,11 @@ English PC dashboard for the original non-touch Waveshare ESP32-S3-LCD-4.3.
 
 Follow the [Debian build instructions](README.md#build-on-debian). PlatformIO builds the `pc_stats` environment by default. Save a full flash backup before uploading a new firmware to a previously configured board.
 
-The display reads the Wi-Fi profile from Keryx Display if one exists. On a new board, join the `PMN-MANAGER-xxxxxx` network using the address and password shown on the display. Once connected to your LAN, open the settings address in the footer and go to **PCs** to choose a source. The selection survives restarts. PC `0` is selected by default. If it stops reporting for ten seconds, the display shows `OFFLINE` until that PC returns or you select another one.
+The display reads the Wi-Fi profile from Keryx Display if one exists. On a new board, join the `PMN-MANAGER-xxxxxx` network using the information shown on the display. Once it is connected to your LAN, open the address assigned by your router and go to **PCs** to choose a source. The address also appears in the serial log. The selection survives restarts. PC `0` is selected by default. If it stops reporting for ten seconds, the display shows `OFFLINE` until that PC returns or you select another one. The 24-hour `HH:MM` clock takes its time from the selected PC and keeps ticking between reports.
 
 ## Administration
 
-Open the address in the display's footer. On the setup access point, open `http://192.168.4.1/`. The initial web username and password are both `root`. The access point password is displayed separately on the screen.
+Open the display's LAN address. On the setup access point, open `http://192.168.4.1/`. The initial web username and password are both `root`. The access point password is displayed on the screen.
 
 - **Overview** shows the network, display status and selected PC, and lets you restart the display.
 - **PCs** lists agents as they send valid telemetry. It shows each PC's status, source IP and time since its last packet. Select **Show on display** to change the active PC. **Waiting for first packet** means the display has not received telemetry from that ID since boot. Give every agent a unique ID.
@@ -108,5 +108,7 @@ Download the [Windows 11 x64 installer](https://github.com/MaarekXL/PMN-Manager/
 ## UDP format
 
 The agent sends one compact JSON object per datagram to the display on UDP port `42100`. The minimum envelope is `{"v":1,"id":0,"name":"debian13"}`. Metrics can be omitted or set to `null` when unavailable. The agent's `--sample` output shows the complete schema and the values available on that PC. Temperatures use Celsius, power uses watts, frequencies use MHz, capacities use GiB, and network rates use MB/s. The firmware accepts datagrams below 1024 bytes.
+
+Agents with graphics memory measurements can include `"vram":{"used":7.2,"total":12}` in GiB. The VRAM panel shows dashes when those fields are unavailable. The clock field accepts `HH:MM` or `HH:MM:SS` in 24-hour format.
 
 The first active sender retains its ID for ten seconds after its most recent accepted packet. The **PCs** page reports competing senders. Windows 1.x and Debian agents with fixed IDs can continue sending UDP v1. The [reservation protocol](agent/TELEMETRY-LEASES.md) adds signed discovery and acknowledgements on the same port.

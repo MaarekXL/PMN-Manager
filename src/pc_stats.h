@@ -24,6 +24,8 @@ struct Sample {
     float gpuWatts = -1;
     float ramUsed = -1;
     float ramTotal = -1;
+    float vramUsed = -1;
+    float vramTotal = -1;
     float diskUsed = -1;
     float diskTotal = -1;
     float download = -1;
@@ -36,6 +38,7 @@ struct Sample {
 
 void createDashboard();
 void showSetup(const char *network, const char *password, const char *address);
-void updateDashboard(unsigned id, const Sample *sample, bool online, const char *address, bool fresh);
+bool dashboardClockDue(uint64_t nowMs);
+void updateDashboard(unsigned id, const Sample *sample, bool online, bool fresh, uint64_t nowMs);
 
 } // namespace pc_stats

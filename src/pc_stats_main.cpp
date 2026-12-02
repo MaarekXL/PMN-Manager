@@ -64,7 +64,6 @@ uint32_t disconnectedAt = 0;
 uint32_t lastRetryAt = 0;
 uint32_t restartAt = 0;
 WifiChange wifiChange = WifiChange::None;
-String displayAddress;
 String deviceName;
 
 void copyText(JsonVariantConst value, char *out, size_t capacity)
@@ -102,6 +101,7 @@ bool decodePacket(const char *packet, size_t size, unsigned &id, Sample &sample,
     const JsonVariantConst cpu = document["cpu"];
     const JsonVariantConst gpu = document["gpu"];
     const JsonVariantConst ram = document["ram"];
+    const JsonVariantConst vram = document["vram"];
     const JsonVariantConst disk = document["disk"];
     const JsonVariantConst network = document["net"];
     const JsonVariantConst battery = document["battery"];
@@ -118,6 +118,8 @@ bool decodePacket(const char *packet, size_t size, unsigned &id, Sample &sample,
     constexpr float maxGiB = 16'777'216;
     sample.ramUsed = readNumber(ram["used"], 0, maxGiB);
     sample.ramTotal = readNumber(ram["total"], 0, maxGiB);
+    sample.vramUsed = readNumber(vram["used"], 0, maxGiB);
+    sample.vramTotal = readNumber(vram["total"], 0, maxGiB);
     sample.diskUsed = readNumber(disk["used"], 0, maxGiB);
     sample.diskTotal = readNumber(disk["total"], 0, maxGiB);
     sample.download = readNumber(network["rx"], 0, 1'000'000);
@@ -363,7 +365,7 @@ void startStation()
     telemetryAuth.load();
     stationConnected = true;
     WiFi.setAutoReconnect(true);
-    displayAddress = WiFi.localIP().toString();
+    const String displayAddress = WiFi.localIP().toString();
     MDNS.begin(deviceName.c_str());
     MDNS.addService("http", "tcp", 80);
     web.begin();
@@ -388,7 +390,6 @@ void maintainWifi(uint32_t now)
         udpReady = false;
         disconnectedAt = now;
         lastRetryAt = now;
-        displayAddress = "";
         udp.stop();
         web.stop();
         MDNS.end();
@@ -442,12 +443,13 @@ void loop()
         if (stationConnected) web.handleClient();
         if (udpReady && readTelemetry()) samplePending = true;
         const uint32_t now = millis();
+        const uint64_t clockNowMs = static_cast<uint64_t>(esp_timer_get_time()) / 1000;
         const Host &host = hosts[selected];
         const bool online = stationConnected && slots.active(selected, now);
         const bool refreshDue = samplePending && now - renderedAt >= kDashboardRefreshMs;
         needsRender |= online != renderedOnline;
-        if (!portal && (needsRender || refreshDue) && esp_lv_adapter_lock(100) == ESP_OK) {
-            updateDashboard(selected, host.seen ? &host.latest : nullptr, online, displayAddress.c_str(), online && samplePending);
+        if (!portal && (needsRender || refreshDue || dashboardClockDue(clockNowMs)) && esp_lv_adapter_lock(100) == ESP_OK) {
+            updateDashboard(selected, host.seen ? &host.latest : nullptr, online, online && samplePending, clockNowMs);
             esp_lv_adapter_unlock();
             renderedOnline = online;
             renderedAt = now;

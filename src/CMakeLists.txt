@@ -5,4 +5,12 @@ idf_component_register(SRCS
     "pc_stats_main.cpp"
     "pmn_admin.cpp"
     "telemetry_auth.cpp"
+    "fonts/pmn_body.c"
+    "fonts/pmn_clock.c"
+    "fonts/pmn_heading.c"
+    "fonts/pmn_load.c"
+    "fonts/pmn_processor.c"
+    "fonts/pmn_readout.c"
+    "fonts/pmn_temperature.c"
+    "fonts/pmn_wordmark.c"
 )
