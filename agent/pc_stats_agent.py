@@ -317,24 +317,33 @@ class Collector:
         }
 
 
+def vram_usage(used, total, units_per_gib):
+    used, total = number(used), number(total)
+    if used is None or total is None or not 0 <= used <= total or total <= 0:
+        return None
+    total_gib = number(total / units_per_gib)
+    return {'used': number(used / units_per_gib), 'total': total_gib} if total_gib else None
+
+
 def gpu_nvidia_metrics(tool):
-    query = 'pci.bus_id,name,utilization.gpu,temperature.gpu,clocks.current.graphics,power.draw'
+    query = 'pci.bus_id,name,utilization.gpu,temperature.gpu,clocks.current.graphics,power.draw,memory.used,memory.total'
     rows = csv.reader(command_output([tool, f'--query-gpu={query}', '--format=csv,noheader,nounits'], 1.5).splitlines())
     metrics = {}
     for row in rows:
-        if len(row) != 6:
+        if len(row) != 8:
             continue
-        address, label, load, temp, mhz, watts = (field.strip() for field in row)
+        address, label, load, temp, mhz, watts, used, total = (field.strip() for field in row)
         address = address.lower()[-12:]
         if PCI_ADDRESS.fullmatch(address):
             metrics[address] = {'name': label, 'load': number(load), 'temp': number(temp),
-                                'mhz': number(mhz), 'watts': number(watts)}
+                                'mhz': number(mhz), 'watts': number(watts),
+                                'vram': vram_usage(used, total, 1024)}
     return metrics
 
 
 def gpu_metrics(gpu, activity):
     if not gpu:
-        return {'name': None, 'load': None, 'temp': None, 'mhz': None, 'watts': None}
+        return {'name': None, 'load': None, 'temp': None, 'mhz': None, 'watts': None, 'vram': None}
     device = gpu.device
     hwmon = sorted((device / 'hwmon').glob('hwmon*'))
 
@@ -357,8 +366,11 @@ def gpu_metrics(gpu, activity):
     watts = number(activity.get('Power W gpu'))
     if watts is None:
         watts = metric((chip / key for chip in hwmon for key in ('power1_average', 'power1_input')), 1_000_000)
+    vram = None
+    if gpu.driver == 'amdgpu':
+        vram = vram_usage(read_file(device / 'mem_info_vram_used'), read_file(device / 'mem_info_vram_total'), GIB)
     return {'name': gpu.name, 'load': load, 'temp': metric((chip / 'temp1_input' for chip in hwmon), 1000),
-            'mhz': mhz, 'watts': watts}
+            'mhz': mhz, 'watts': watts, 'vram': vram}
 
 
 class LinuxTelemetry:
@@ -416,6 +428,7 @@ class LinuxTelemetry:
             metrics = gpu_metrics(gpu, activity)
             if address in nvidia:
                 metrics.update((field, value) for field, value in nvidia[address].items() if value is not None)
+            vram = metrics.pop('vram')
             cpu = base['cpu'].copy()
             cpu['name'] = ascii_label(cpu['name'])
             if cpu['watts'] is None:
@@ -425,7 +438,7 @@ class LinuxTelemetry:
                 label = ' / ' + (metrics['name'] or address)[:32]
                 name = name[:48 - len(label)] + label
             metrics['name'] = ascii_label(metrics['name']) if metrics['name'] else None
-            yield self.identities.get(address), dict(base, id=id, name=ascii_label(name) or '?', cpu=cpu, gpu=metrics)
+            yield self.identities.get(address), dict(base, id=id, name=ascii_label(name) or '?', cpu=cpu, gpu=metrics, vram=vram)
 
 
 def send_samples(args, collect, stop_requested=None, report=None):

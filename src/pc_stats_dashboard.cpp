@@ -36,6 +36,9 @@ constexpr uint32_t kPanel = 0x091524;
 constexpr uint32_t kOutline = 0x577793;
 constexpr uint32_t kTrack = 0x284058;
 constexpr int kTileTextWidth = 170;
+constexpr int kProcessorNameWidth = 386;
+constexpr int kProcessorNameHeight = 44;
+constexpr int kProcessorNameLineSpace = -4;
 
 #include "pmn_mark.inc"
 
@@ -216,13 +219,16 @@ Chart chart(lv_obj_t *parent, int x, int y, int width, int height, uint32_t acce
 
 Processor addProcessor(lv_obj_t *card, int y, const char *title, uint32_t accent)
 {
-    label(card, 16, y + 4, title, &pmn_processor, accent);
-    flat(card, 99, y + 3, 1, 28, kOutline);
-    auto *name = label(card, 111, y + 8, "--", &pmn_body, kText, 169);
-    auto *temperature = label(card, 285, y + 2, "--", &pmn_load, kText, 108, LV_TEXT_ALIGN_CENTER);
-    flat(card, 393, y + 3, 1, 28, kOutline);
-    auto *load = label(card, 396, y + 2, "--%", &pmn_load, kText, 96, LV_TEXT_ALIGN_CENTER);
-    return {name, temperature, load, chart(card, 16, y + 40, 464, 34, accent)};
+    label(card, 16, y + 3, title, &pmn_processor, accent);
+    auto *name = label(card, 98, y + 1, "--", &pmn_body, kText, kProcessorNameWidth);
+    lv_label_set_long_mode(name, LV_LABEL_LONG_WRAP);
+    lv_obj_set_height(name, LV_SIZE_CONTENT);
+    lv_obj_set_style_text_line_space(name, kProcessorNameLineSpace, 0);
+
+    auto *temperature = label(card, 16, y + 45, "--", &pmn_load, kText, 112);
+    flat(card, 133, y + 45, 1, 27, kOutline);
+    auto *load = label(card, 144, y + 45, "--%", &pmn_load, kText, 96, LV_TEXT_ALIGN_CENTER);
+    return {name, temperature, load, chart(card, 248, y + 43, 236, 33, accent)};
 }
 
 lv_obj_t *tile(lv_obj_t *screen, int x, const char *title, uint32_t accent)
@@ -240,9 +246,22 @@ Gauge addCapacity(lv_obj_t *screen, int x, const char *title, uint32_t accent)
     return {label(card, 12, 50, "--", &pmn_readout, kText, kTileTextWidth), bar(card, 12, 109, 164, accent)};
 }
 
+void setProcessorName(lv_obj_t *object, const char *name)
+{
+    const char *text = name[0] ? name : "--";
+    if (std::strcmp(lv_label_get_text(object), text) == 0) return;
+
+    lv_point_t size;
+    lv_text_get_size(&size, text, &pmn_body, 0, kProcessorNameLineSpace, kProcessorNameWidth, LV_TEXT_FLAG_NONE);
+    const bool compact = size.y > kProcessorNameHeight;
+    lv_obj_set_style_text_font(object, compact ? &lv_font_montserrat_14 : &pmn_body, 0);
+    lv_obj_set_style_text_line_space(object, compact ? -2 : kProcessorNameLineSpace, 0);
+    lv_label_set_text(object, text);
+}
+
 void setProcessor(const Processor &processor, const char *name, float load, float temp, bool fresh)
 {
-    setText(processor.name, name[0] ? name : "--");
+    setProcessorName(processor.name, name);
     if (temp > -100) formatted(processor.temperature, "%.0f°C", temp);
     else setText(processor.temperature, "--");
     if (load >= 0) formatted(processor.load, "%.0f%%", load);
